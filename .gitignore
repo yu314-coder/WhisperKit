@@ -26,3 +26,7 @@ CLAUDE.md
 
 # Python
 __pycache__/
+
+# Developer tooling, kept locally only: weight conversion, benchmarks, promo videos
+ports/
+promo/

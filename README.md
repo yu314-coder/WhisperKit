@@ -63,7 +63,6 @@ Swift Package Manager resolves WhisperKit and mlx-swift on first build. mlx-swif
 | `whisper/AudioConverter.swift` | Normalizes any input to 16 kHz mono PCM WAV |
 | `whisper/TranscriptLibraryView.swift`, `TranscriptDetailView.swift` | Transcript library, playback, speakers, export |
 | `TranscriptionWidget/` | Live Activity and Dynamic Island |
-| `ports/` | Conversion scripts and notes for the music models (`ports/README.md`) |
 
 ### A note on `AudioConverter`
 

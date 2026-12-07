@@ -1,5 +1,0 @@
-node_modules/
-out/
-# Made by scripts/music.py
-public/music*.wav
-public/loop.wav
