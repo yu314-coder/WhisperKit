@@ -9,8 +9,14 @@ On-device speech transcription and music generation for iPhone and iPad. Nothing
 - **Record, import, share or link** — record in the app; import audio or video from Files, iCloud or Photos; share a file to the app from Voice Memos, Files or Mail; or paste a link to an audio or video file and the app downloads it (video platforms such as YouTube and Instagram are refused — see `MediaLink.swift`).
 - **99 languages**, with auto-detection or an explicit choice; Chinese can be written in Simplified or Traditional characters.
 - **Four models** — Small (217 MB), Turbo (646 MB), Large V3 (948 MB) and Large V3 Turbo (1.1 GB). Each downloads once, then works offline, on the GPU or the Neural Engine.
+- **Two more models, on the GPU with MLX** — [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) (1.6 GB), the most accurate here for Chinese and Japanese, and [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2) (1.1 GB) for English and 24 other European languages.
 - **Library** — every transcript is saved with its audio and waveform, searchable by title, text or language; tap a line to play from it; speaker labels per segment.
 - **Export** as TXT, SRT, VTT, Markdown or JSON.
+
+## Live
+
+- **Listen** — the words appear as you speak, with [Nemotron 3.5 ASR](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b).
+- **Speak in my voice** — record yourself once, reading a sentence on screen, then type anything and hear it in your voice in any of ten languages, with [Qwen3-TTS 0.6B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) (2.0 GB). The sample is recorded in the app, never imported, and stays on the device; shared files are marked as AI-generated. Not offered on the China mainland App Store.
 
 ## Make music (beta)
 
@@ -26,7 +32,7 @@ On iOS 26 and later, transcriptions, downloads and music keep running when you s
 
 ## Privacy
 
-No accounts, no analytics, no ads, no servers. The app's only network requests are one-directional HTTPS downloads: transcription models from Hugging Face, music models from this repository's GitHub releases, and a file from a link the user pastes. See [PRIVACY.md](PRIVACY.md) and the [published policy](https://yu314-coder.github.io/privacy.html#whisper).
+No accounts, no analytics, no ads, no servers. The app's only network requests are one-directional HTTPS downloads: Whisper models from Hugging Face, the other models from this repository's GitHub releases, and a file from a link the user pastes. See [PRIVACY.md](PRIVACY.md) and the [published policy](https://yu314-coder.github.io/privacy.html#whisper).
 
 ## Requirements
 
@@ -49,6 +55,8 @@ Swift Package Manager resolves WhisperKit and mlx-swift on first build. mlx-swif
 | Path | Role |
 |---|---|
 | `whisper/ContentView.swift` | Transcribe tab — recording, import, models, transcription |
+| `whisper/SpeechEngine.swift`, `SpeechModels/` | The MLX speech models: Qwen3-ASR, Canary, Nemotron, Qwen3-TTS |
+| `whisper/LiveView.swift`, `SpeakView.swift`, `VoiceStudio.swift` | Live tab — listening, and speaking in the user's voice |
 | `whisper/MusicView.swift` | Music tab — prompt, lyrics, progress, result, history |
 | `whisper/MusicEngine.swift` | Downloads music weights and runs a generation |
 | `whisper/ACEPipeline.swift` | ACE-Step pipeline: planner → text and lyric encoders → transformer → VAE |
@@ -70,7 +78,7 @@ All input is converted to 16 kHz mono 16-bit PCM WAV before transcription. Beyon
 
 ## License
 
-MIT — see [LICENSE](LICENSE). WhisperKit and ACE-Step 1.5 are MIT-licensed too.
+MIT — see [LICENSE](LICENSE). WhisperKit, ACE-Step 1.5 and [mlx-audio-swift](https://github.com/Blaizzy/mlx-audio-swift), which `SpeechModels/` is based on, are MIT-licensed too. Each downloaded model keeps its own licence, shown in the app's help.
 
 ## Author
 

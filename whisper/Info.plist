@@ -5,7 +5,7 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Whisper uses the microphone only when you tap Record. Audio is transcribed entirely on-device and never leaves your iPhone.</string>
+	<string>Whisper uses the microphone only when you tap to record, to transcribe your speech or to learn your voice for Speak in my voice. The audio stays on this device.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Whisper accesses Photos only to import a video you choose to transcribe. Nothing leaves your device.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

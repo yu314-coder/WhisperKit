@@ -16,10 +16,12 @@ Whisper ("the app") is designed with privacy as a foundational principle. This p
 When you record audio, import an audio/video file, select a video from your Photos library, share a file to Whisper from another app, or download a file from a link you paste, Whisper:
 
 1. Stores the audio temporarily in the app's local sandbox on your device.
-2. Runs speech recognition locally using a speech model that you download once (Whisper, or NVIDIA's Canary).
+2. Runs speech recognition locally using a speech model that you download once (Whisper, Alibaba's Qwen3-ASR, or NVIDIA's Canary).
 3. Displays the transcript in the app, where you can read or copy it.
 
 In the Live tab, your speech is written out as you talk, by a speech model running on your device (NVIDIA's Nemotron).
+
+If you use "Speak in my voice" in the Live tab, you record yourself reading a sentence, and a speech model running on your device (Alibaba's Qwen3-TTS) uses that recording to say what you type. The recording is kept only in the app on your device and is left out of device backups. It is never sent anywhere, and you can delete it at any time with Delete under Your voice; deleting the app deletes it too. Speech made this way leaves the app only if you share it.
 
 If you pick a language different from the one spoken, the transcript is translated on your device by Apple's Translation framework, and you can see the translation, the original words, or both. The first time you use a pair of languages, iOS may offer to download them; that download comes from Apple and is made by iOS itself, and the words being translated are not sent anywhere.
 
@@ -39,7 +41,7 @@ If you paste a link to an audio or video file, Whisper downloads that file direc
 
 Whisper only asks for permissions strictly required for its features:
 
-- **Microphone** — to record audio you explicitly choose to record, including live transcription.
+- **Microphone** — to record audio you explicitly choose to record, including live transcription and the sample for Speak in my voice.
 - **Photos / Files** — only when you tap the corresponding button to import a file you select, or to add a picture you made to Photos when you tap Save.
 - **Notifications** (optional) — to tell you when a long transcription, a piece of music or a picture is finished.
 - **Background audio / processing** — so a recording, a transcription, a download, music or a picture can continue when you switch to another app.

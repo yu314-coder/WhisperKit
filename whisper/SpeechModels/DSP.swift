@@ -244,7 +244,8 @@ public func computeMelSpectrogram(
     hopLength: Int,
     nMels: Int,
     melScale: MelScale = .htk,
-    hannPeriodic: Bool = false
+    hannPeriodic: Bool = false,
+    dropsLastFrame: Bool = false
 ) -> MLXArray {
     // If audio is 1D, compute proper mel spectrogram
     if audio.ndim == 1 {
@@ -254,8 +255,10 @@ public func computeMelSpectrogram(
         // Compute STFT
         let freqs = stft(audio: audio, window: window, nFft: nFft, hopLength: hopLength)
 
-        // Compute magnitude squared (power spectrum)
-        let magnitudes = MLX.abs(freqs).square()
+        // Compute magnitude squared (power spectrum). Whisper's feature
+        // extractor, which Qwen3-ASR uses, drops the last centred frame.
+        let kept = dropsLastFrame && freqs.dim(0) > 1 ? freqs[0 ..< (freqs.dim(0) - 1)] : freqs
+        let magnitudes = MLX.abs(kept).square()
         eval(magnitudes)  // Allow MLX to free STFT complex output
 
         // Create mel filterbank [nFreqs, nMels]

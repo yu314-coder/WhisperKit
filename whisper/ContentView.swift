@@ -140,13 +140,13 @@ struct ContentView: View {
         nonmutating set { selectedModelRaw = newValue.rawValue }
     }
     @State private var downloadStatus: [WhisperModel: Bool] = [:]
-    /// Whisper, or one of NVIDIA's engines (SpeechEngine); for Whisper,
+    /// Whisper, or one of the other engines (SpeechEngine); for Whisper,
     /// `selectedModel` says which.
     @AppStorage("speechEngine") private var speechEngineRaw: String = SpeechEngine.whisper.rawValue
     private var speechEngine: SpeechEngine {
         // Nemotron moved to the Live tab; a choice of it from before stays Whisper here.
         let engine = SpeechEngine(rawValue: speechEngineRaw) ?? .whisper
-        return SpeechEngine.nvidia.contains(engine) ? engine : .whisper
+        return SpeechEngine.forFiles.contains(engine) ? engine : .whisper
     }
     /// What transcribes, by name: the Whisper model, or the engine.
     private var engineName: String { speechEngine == .whisper ? selectedModel.displayName : speechEngine.displayName }
@@ -154,12 +154,12 @@ struct ContentView: View {
     private var engineDownloaded: Bool {
         speechEngine == .whisper ? (downloadStatus[selectedModel] ?? false) : (engineOnDevice[speechEngine] ?? false)
     }
-    /// Whether each NVIDIA engine's files are in place: read from disk on
+    /// Whether each of those engines' files are in place: read from disk on
     /// changes, not on every redraw.
     @State private var engineOnDevice: [SpeechEngine: Bool] = [:]
 
     private func refreshEngines() {
-        for engine in SpeechEngine.nvidia { engineOnDevice[engine] = engine.isDownloaded }
+        for engine in SpeechEngine.forFiles { engineOnDevice[engine] = engine.isDownloaded }
     }
     @State private var showingFilePicker = false
     @State private var showLinkSheet = false
@@ -441,10 +441,10 @@ struct ContentView: View {
                 }
             }
             // `-DebugSpeechEngine canary-1b-v2`, then
-            // `-DebugTranscribeFile <path>` once it's loaded: an NVIDIA engine
+            // `-DebugTranscribeFile <path>` once it's loaded: an MLX engine
             // end to end, download included.
             if let raw = UserDefaults.standard.string(forKey: "DebugSpeechEngine"),
-               let engine = SpeechEngine(rawValue: raw), SpeechEngine.nvidia.contains(engine) {
+               let engine = SpeechEngine(rawValue: raw), SpeechEngine.forFiles.contains(engine) {
                 selectEngine(engine)
                 if let path = UserDefaults.standard.string(forKey: "DebugTranscribeFile") {
                     Task {
@@ -1798,14 +1798,14 @@ struct ContentView: View {
         }
     }
 
-    /// NVIDIA's engines (SpeechEngine), under the Whisper models.
+    /// The other engines (SpeechEngine), under the Whisper models.
     var engineCards: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Rectangle()
                     .fill(Self.paperInk.opacity(0.20))
                     .frame(width: 18, height: 1)
-                Text("NVIDIA · GPU")
+                Text("MORE MODELS · GPU")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .tracking(2)
                     .foregroundColor(Self.paperMute)
@@ -1815,7 +1815,7 @@ struct ContentView: View {
                 columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
                 spacing: 10
             ) {
-                ForEach(SpeechEngine.nvidia) { engine in
+                ForEach(SpeechEngine.forFiles) { engine in
                     engineCard(engine)
                 }
             }
@@ -2245,7 +2245,7 @@ struct ContentView: View {
         modelPrepTask = Task { await performModelPreparation(model) }
     }
 
-    /// Switches to one of NVIDIA's engines: lets go of Whisper, downloads
+    /// Switches to one of the other engines: lets go of Whisper, downloads
     /// what's missing, then loads it onto the GPU.
     func selectEngine(_ engine: SpeechEngine) {
         guard engine != .whisper else { return }
@@ -3248,7 +3248,7 @@ struct ContentView: View {
         }
     }
 
-    /// Transcribes a converted 16 kHz WAV with one of NVIDIA's engines.
+    /// Transcribes a converted 16 kHz WAV with one of the other engines.
     func transcribeWithEngine(_ engine: SpeechEngine, at url: URL) async throws -> TranscriptionResult {
         let file = try AVAudioFile(forReading: url)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
@@ -3611,7 +3611,7 @@ struct ContentView: View {
         }
 
         // Into the picked language. Whisper's source was found above; the
-        // NVIDIA engines' is read off their text (Canary told German turns
+        // other engines' is read off their text (Canary told German turns
         // English speech into German itself, so there may be nothing to do).
         var translatedFrom: String?
         var spoken: [TranscriptionResult]?

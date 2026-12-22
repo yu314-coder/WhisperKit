@@ -4,13 +4,17 @@ import SwiftUI
 import WhisperKit
 
 /// The Live tab: speak, and the words appear as you say them — NVIDIA's
-/// Nemotron 3.5 ASR, a streaming model (LiveTranscriber, SpeechRunner).
+/// Nemotron 3.5 ASR, a streaming model (LiveTranscriber, SpeechRunner). Its
+/// Speak mode goes the other way: type, and hear it in your voice (SpeakView).
 ///
 /// A tab of its own because it works unlike the Transcribe tab: nothing to
 /// import and no waiting at the end. What it hears is kept like any other
 /// transcript, recording included, in the library the two tabs share.
 struct LiveView: View {
     @AppStorage("liveLanguage") private var language = "auto"
+    @AppStorage("liveSpeaks") private var speaks = false
+    @State private var availability = GenerationAvailability.shared
+    @State private var studio = VoiceStudio.shared
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
 
@@ -53,6 +57,35 @@ struct LiveView: View {
         VStack(spacing: 0) {
             topBar
             Rectangle().fill(Studio.rule).frame(height: 1)
+            // Speech in a cloned voice is generated content.
+            if availability.offersGeneration { modeSwitch }
+            if showsSpeak { SpeakView() } else { listening }
+        }
+        .background(Studio.bg.ignoresSafeArea())
+        .sheet(isPresented: $showLanguages) { languageSheet }
+        .sheet(isPresented: $showLibrary) { TranscriptLibraryView().presentationSizing(.page) }
+        .sheet(isPresented: $showAnalysis) {
+            if let saved { SpeechAnalysisView(transcript: saved).presentationSizing(.page) }
+        }
+        .onAppear { downloaded = engine.isDownloaded }
+    }
+
+    private var showsSpeak: Bool { speaks && availability.offersGeneration }
+
+    private var modeSwitch: some View {
+        Picker("Mode", selection: $speaks) {
+            Text("Listen").tag(false)
+            Text("Speak in my voice").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .disabled(isRecording || finishing || studio.phase == .recording || studio.phase == .speaking)
+        .frame(maxWidth: 724)
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+    }
+
+    private var listening: some View {
+        VStack(spacing: 0) {
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -71,13 +104,6 @@ struct LiveView: View {
             }
             recordBar
         }
-        .background(Studio.bg.ignoresSafeArea())
-        .sheet(isPresented: $showLanguages) { languageSheet }
-        .sheet(isPresented: $showLibrary) { TranscriptLibraryView().presentationSizing(.page) }
-        .sheet(isPresented: $showAnalysis) {
-            if let saved { SpeechAnalysisView(transcript: saved).presentationSizing(.page) }
-        }
-        .onAppear { downloaded = engine.isDownloaded }
     }
 
     // MARK: - Top bar
@@ -93,21 +119,7 @@ struct LiveView: View {
                     .foregroundColor(Studio.ink)
             }
             Spacer()
-            Button { showLanguages = true } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "globe").font(.system(size: 11))
-                    Text(languageName(language))
-                        .font(Studio.mono(11))
-                        .lineLimit(1)
-                }
-                .foregroundColor(Studio.ink.opacity(0.82))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .overlay(Capsule().strokeBorder(Studio.rule, lineWidth: 0.5))
-            }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(isRecording || finishing)
-            .accessibilityLabel("Language, \(languageName(language))")
+            if !showsSpeak { languageButton }
 
             Button { showLibrary = true } label: {
                 Image(systemName: "books.vertical")
@@ -125,6 +137,24 @@ struct LiveView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+    }
+
+    private var languageButton: some View {
+        Button { showLanguages = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "globe").font(.system(size: 11))
+                Text(languageName(language))
+                    .font(Studio.mono(11))
+                    .lineLimit(1)
+            }
+            .foregroundColor(Studio.ink.opacity(0.82))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .overlay(Capsule().strokeBorder(Studio.rule, lineWidth: 0.5))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(isRecording || finishing)
+        .accessibilityLabel("Language, \(languageName(language))")
     }
 
     // MARK: - Cards

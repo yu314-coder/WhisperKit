@@ -79,8 +79,10 @@ struct HelpView: View {
             return [
                 Section(icon: "square.grid.2x2", title: "Choose a model",
                         body: "Tap the model name at the top. Small is fastest, Turbo is the best balance, and the Large models are the most accurate. A model downloads once, then works offline."),
+                Section(icon: "character.bubble", title: "Qwen3-ASR 1.7B",
+                        body: "Under the Whisper models: Alibaba's model for 30 languages and Chinese dialects, Cantonese included. In our tests it made about a third fewer mistakes than Whisper Turbo in English, Chinese and Japanese. It downloads once (1.6 GB) and runs on the GPU. Its line times are estimates: each stretch of 10 to 20 seconds is timed, and the lines within it are placed by length. Licence: Apache 2.0 (Alibaba Cloud; converted to MLX by mlx-community)."),
                 Section(icon: "bolt.horizontal", title: "Canary 1B v2",
-                        body: "Under the Whisper models: NVIDIA's model for English and 24 other European languages, which makes the fewest mistakes in English. It doesn't know Chinese, Japanese or Korean. It runs on the GPU. Licence: CC BY 4.0 (NVIDIA; converted to MLX by Mediform)."),
+                        body: "Also under the Whisper models: NVIDIA's model for English and 24 other European languages, which makes the fewest mistakes in English. It doesn't know Chinese, Japanese or Korean. It runs on the GPU. Licence: CC BY 4.0 (NVIDIA; converted to MLX by Mediform)."),
                 Section(icon: "captions.bubble", title: "Live",
                         body: "To see the words while you speak, use the Live tab."),
                 Section(icon: "cpu", title: "GPU or Neural Engine",
@@ -116,6 +118,14 @@ struct HelpView: View {
                         body: "The recording carries on if you switch apps; the words catch up when you come back."),
                 Section(icon: "doc.text", title: "Licence",
                         body: "Nemotron 3.5 ASR: NVIDIA, OpenMDW 1.1; converted to MLX by mlx-community. Its licence text downloads with it."),
+            ] + (GenerationAvailability.shared.offersGeneration ? [
+                Section(icon: "waveform", title: "Speak in my voice",
+                        body: "Switch to Speak in my voice at the top. Record yourself once, reading the sentence shown, then type anything and tap Speak. It speaks Chinese, English, French, German, Italian, Japanese, Korean, Portuguese, Russian and Spanish, whichever language you recorded in. It uses Alibaba's Qwen3-TTS, which downloads once (2.0 GB). Making speech can take longer than saying it; playing starts once the rest will be ready in time."),
+                Section(icon: "person.wave.2", title: "Your voice only",
+                        body: "Record only yourself. Don't use it to pass as someone else or to mislead anyone, and say that the speech is AI-generated when you share it; the files say so in their information too. Delete under Your voice removes the recording. If the voice doesn't sound like you, record again somewhere quieter, reading the sentence exactly."),
+                Section(icon: "doc.text", title: "Voice model licence",
+                        body: "Qwen3-TTS 0.6B: Alibaba Cloud, Apache 2.0; converted to MLX by mlx-community. Its licence text downloads with it."),
+            ] : []) + [
                 Section(icon: "lock.fill", title: "Private",
                         body: "Everything happens on this device. Your voice never leaves it."),
             ]

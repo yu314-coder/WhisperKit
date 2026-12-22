@@ -4,28 +4,32 @@ import MLX
 import WhisperKit
 
 /// What the Transcribe tab transcribes with: Whisper (WhisperKit, Core ML),
-/// or one of NVIDIA's models, run on the GPU with MLX by the code in
+/// or Alibaba's and NVIDIA's models, run on the GPU with MLX by the code in
 /// SpeechModels/ (from mlx-audio-swift, MIT).
 ///
-/// Measured on FLEURS (100 clips a language, this repository's
-/// ports/speech notes): Canary 1B v2 makes the fewest English errors of any
-/// model here — 4.3% of words against Whisper Turbo's 6.6% — but knows only
-/// English and 24 other European languages. Nemotron 3.5 ASR is a streaming
+/// Measured on FLEURS, 100 clips a language: Qwen3-ASR 1.7B (4-bit) makes
+/// the fewest errors in Chinese (8.1% of characters against Whisper Turbo's
+/// 13.4%) and Japanese (6.7% against 11.1%), and as few in English as Canary
+/// (4.4% of words against Turbo's 6.6%). Canary 1B v2 knows only English and
+/// 24 other European languages. Nemotron 3.5 ASR is a streaming
 /// model, so it can write while someone is still speaking; on files it is
 /// about Whisper Small's accuracy (Chinese 19% of characters against Turbo's
 /// 13%).
 enum SpeechEngine: String, CaseIterable, Identifiable {
     case whisper
+    case qwen = "qwen3-asr-1.7b"
     case canary = "canary-1b-v2"
     case nemotron = "nemotron-3.5-asr"
 
     var id: String { rawValue }
-    /// In the Transcribe tab's model picker. Nemotron has the Live tab.
-    static let nvidia: [SpeechEngine] = [.canary]
+    /// In the Transcribe tab's model picker, beside Whisper. Nemotron has
+    /// the Live tab.
+    static let forFiles: [SpeechEngine] = [.qwen, .canary]
 
     var displayName: String {
         switch self {
         case .whisper:  return "Whisper"
+        case .qwen:     return "Qwen3-ASR 1.7B"
         case .canary:   return "Canary 1B v2"
         case .nemotron: return "Nemotron 3.5 ASR"
         }
@@ -34,6 +38,7 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
     var tagline: String {
         switch self {
         case .whisper:  return ""
+        case .qwen:     return "Most accurate for Chinese & Japanese"
         case .canary:   return "English & European languages"
         case .nemotron: return "Live transcription · text as you speak"
         }
@@ -43,6 +48,8 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
         switch self {
         case .whisper:
             return ""
+        case .qwen:
+            return "30 languages and Chinese dialects, Cantonese included. About a third fewer mistakes than Whisper Turbo in English, Chinese and Japanese."
         case .canary:
             return "The most accurate English here, and 24 other European languages. Not for Chinese, Japanese or Korean."
         case .nemotron:
@@ -54,6 +61,7 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
     var badge: String? {
         switch self {
         case .whisper:  return nil
+        case .qwen:     return "New"
         case .canary:   return "English"
         case .nemotron: return "Live"
         }
@@ -73,6 +81,14 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
         switch self {
         case .whisper:
             return []
+        case .qwen:
+            // mlx-community/Qwen3-ASR-1.7B-4bit, its tensors aligned for MappedWeights.
+            return [file("qwen3asr", "config.json", 7_188),
+                    file("qwen3asr", "model.safetensors", 1_603_082_496),
+                    file("qwen3asr", "tokenizer_config.json", 12_487),
+                    file("qwen3asr", "vocab.json", 2_776_833),
+                    file("qwen3asr", "merges.txt", 1_671_853),
+                    file("qwen3asr", "LICENSE.txt", 10_651)]
         case .canary:
             // Mediform/canary-1b-v2-mlx-q8: 8-bit; the tokenizer rides in the config.
             return [file("canary", "config.json", 673_039),
@@ -103,12 +119,43 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
     var licence: String {
         switch self {
         case .whisper:  return "Whisper (OpenAI): MIT."
+        case .qwen:     return "Qwen3-ASR 1.7B (Alibaba Cloud): Apache 2.0, converted to MLX by mlx-community."
         case .canary:   return "Canary 1B v2 (NVIDIA): CC BY 4.0, converted to MLX by Mediform."
         case .nemotron: return "Nemotron 3.5 ASR (NVIDIA): OpenMDW 1.1, converted to MLX by mlx-community."
         }
     }
 
     // MARK: - Languages
+
+    /// Qwen3-ASR's languages: Whisper's codes, and the names its prompt uses.
+    private static let qwenLanguages: [String: String] = [
+        "zh": "Chinese", "en": "English", "yue": "Cantonese", "ar": "Arabic", "de": "German", "fr": "French",
+        "es": "Spanish", "pt": "Portuguese", "id": "Indonesian", "it": "Italian", "ko": "Korean", "ru": "Russian",
+        "th": "Thai", "vi": "Vietnamese", "ja": "Japanese", "tr": "Turkish", "hi": "Hindi", "ms": "Malay",
+        "nl": "Dutch", "sv": "Swedish", "da": "Danish", "fi": "Finnish", "pl": "Polish", "cs": "Czech",
+        "tl": "Filipino", "fa": "Persian", "el": "Greek", "hu": "Hungarian", "mk": "Macedonian", "ro": "Romanian",
+    ]
+
+    /// The language to have Qwen write, from how likely it finds each one.
+    ///
+    /// Left to itself it took two of 100 Chinese clips for English and
+    /// translated them; told a language that isn't being spoken, it half
+    /// translates and loses words. But it was never sure when it was wrong:
+    /// over FLEURS, 100 clips a language, every other language was under
+    /// 0.0001 for real English, and Chinese at least 0.004 for real Chinese.
+    /// So the picked language is used if it's plausible at all, and a
+    /// plausible other language is preferred to English.
+    static func qwenChoice(picked: String, likelihoods: [String: Float]) -> String {
+        let plausible: Float = 0.002
+        if let name = qwenLanguages[picked], likelihoods[name] ?? 0 >= plausible { return name }
+        let likeliest = likelihoods.max { $0.value < $1.value }?.key ?? "English"
+        guard likeliest == "English",
+              let other = likelihoods.filter({ $0.key != "English" }).max(by: { $0.value < $1.value }),
+              other.value >= plausible else { return likeliest }
+        return other.key
+    }
+
+    static func qwenCode(_ name: String) -> String? { qwenLanguages.first { $0.value == name }?.key }
 
     /// Canary's languages, by Whisper's codes (the language picker's).
     private static let canaryLanguages: Set<String> = [
@@ -140,6 +187,8 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
         let code = picked == Languages.traditionalChinese ? "zh" : picked
         switch self {
         case .whisper:  return code
+        // A wish, not an order: see qwenChoice.
+        case .qwen:     return Self.qwenLanguages[code] == nil ? "auto" : code
         case .canary:   return Self.canaryLanguages.contains(code) ? code : "en"
         case .nemotron: return Self.nemotronLocales[code] ?? "auto"
         }
@@ -151,12 +200,13 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
     }
 }
 
-/// Runs the NVIDIA engines: one model resident at a time, on one actor —
+/// Runs the MLX speech models: one resident at a time, on one actor —
 /// MLX isn't safe to drive from two threads at once.
 actor SpeechRunner {
     static let shared = SpeechRunner()
 
     private var engine: SpeechEngine?
+    private var qwen: Qwen3ASRModel?
     private var canary: CanaryModel?
     private var nemotron: NemotronASRModel?
 
@@ -167,6 +217,8 @@ actor SpeechRunner {
         switch engine {
         case .whisper:
             return
+        case .qwen:
+            qwen = try Qwen3ASRModel.fromModelDirectory(engine.directory)
         case .canary:
             canary = try await CanaryModel.fromModelDirectory(engine.directory)
         case .nemotron:
@@ -176,6 +228,9 @@ actor SpeechRunner {
     }
 
     func unload() {
+        speaker = nil
+        voice = nil
+        qwen = nil
         canary = nil
         nemotron = nil
         live = nil
@@ -202,18 +257,33 @@ actor SpeechRunner {
         try await load(engine)
         let rate = 16_000
         // Canary reads up to 40 s at a time; pieces of 10 to 20 s also make
-        // subtitle-sized lines. Nemotron's alignment times its own sentences,
-        // so it takes longer pieces.
-        let pieces = engine == .canary
-            ? PauseChunker.chunks(samples, sampleRate: rate, target: 10, maximum: 20)
-            : PauseChunker.chunks(samples, sampleRate: rate, target: 45, maximum: 60)
-        let parameters = STTGenerateParameters(language: language)
+        // subtitle-sized lines, and give Qwen's text, which has no times
+        // either, its place. Nemotron's alignment times its own sentences, so
+        // it takes longer pieces.
+        let pieces = engine == .nemotron
+            ? PauseChunker.chunks(samples, sampleRate: rate, target: 45, maximum: 60)
+            : PauseChunker.chunks(samples, sampleRate: rate, target: 10, maximum: 20)
+        /// Characters Qwen heard in each language.
+        var heard: [String: Int] = [:]
+        var language = language
+        let asked = language
+        let parameters = STTGenerateParameters(language: asked)
         var lines: [Line] = []
         for (index, piece) in pieces.enumerated() {
             if isCancelled() { throw CancellationError() }
             let offset = Double(piece.lowerBound) / Double(rate)
             let audio = MLXArray(Array(samples[piece]))
             switch engine {
+            case .qwen:
+                guard let qwen, !PauseChunker.isSilent(samples[piece]) else { break }
+                let output = qwen.generate(audio: audio, maxTokens: 32 + 20 * piece.count / rate,
+                                           chooseLanguage: { SpeechEngine.qwenChoice(picked: asked, likelihoods: $0) })
+                let text = Self.withoutLoops(output.text).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, let code = output.language.flatMap(SpeechEngine.qwenCode) {
+                    heard[code, default: 0] += text.count
+                    language = heard.max { $0.value < $1.value }?.key ?? asked
+                }
+                lines += Self.sentences(text, from: offset, to: Double(piece.upperBound) / Double(rate))
             case .canary:
                 guard let canary else { break }
                 let text = canary.generate(audio: audio, generationParameters: parameters).text
@@ -230,6 +300,63 @@ actor SpeechRunner {
             progress(Double(index + 1) / Double(pieces.count), Self.text(lines, language: language))
         }
         return Self.result(lines, language: language)
+    }
+
+    /// Without a phrase said over and over, which is what Qwen makes of noise;
+    /// nothing at all if that's nearly all of the text.
+    static func withoutLoops(_ text: String) -> String {
+        let all = Array(text)
+        var kept: [Character] = [], looped = 0, at = 0
+        scan: while at < all.count {
+            for length in 1 ... 60 where at + 6 * length <= all.count {
+                var end = at + length
+                while end < all.count, all[end] == all[end - length] { end += 1 }
+                if end - at >= max(6 * length, 24) {
+                    kept += all[at ..< at + length]
+                    looped += end - at
+                    at = end
+                    if at < all.count, all[at].isLetter, all[at - 1] == " ", kept.last != " " { kept.append(" ") }
+                    continue scan
+                }
+            }
+            kept.append(all[at])
+            at += 1
+        }
+        return looped > all.count * 4 / 5 ? "" : String(kept)
+    }
+
+    // MARK: - Speaking in the user's voice
+
+    private var speaker: Qwen3TTSModel?
+    private var voice: (sample: VoiceSample, learnt: Qwen3TTSModel.Voice)?
+
+    /// Says `text` in the voice of `sample`, a sentence or two at a time.
+    ///
+    /// - Parameters:
+    ///   - language: a VoiceModel language, or nil to tell from the text.
+    ///   - onAudio: 24 kHz audio, about a second at a time, as it's made.
+    func speak(_ text: String, language: String?, sample: VoiceSample, isCancelled: @escaping @Sendable () -> Bool,
+               onAudio: @escaping @Sendable ([Float]) -> Void) throws {
+        // Freed buffers are given back rather than kept: speaking peaked at
+        // 1.0 GB of the app's own memory this way.
+        let cacheLimit = Memory.cacheLimit
+        Memory.cacheLimit = 64 << 20
+        defer { Memory.cacheLimit = cacheLimit }
+
+        if speaker == nil {
+            unload()
+            speaker = try Qwen3TTSModel(directory: VoiceModel.directory)
+        }
+        guard let speaker else { return }
+        if voice?.sample != sample {
+            voice = (sample, speaker.voice(samples: try sample.audio(), transcript: sample.transcript))
+        }
+        guard let learnt = voice?.learnt else { return }
+        for (index, piece) in VoiceModel.pieces(of: text, language: language).enumerated() {
+            if index > 0 { onAudio([Float](repeating: 0, count: Qwen3TTSModel.sampleRate / 5)) }
+            try speaker.speak(piece.text, voice: learnt, language: piece.language,
+                              beforeFrame: { if isCancelled() { throw CancellationError() } }, onAudio: onAudio)
+        }
     }
 
     // MARK: - Live
@@ -413,6 +540,11 @@ enum PauseChunker {
         !samples.isEmpty && rms(samples[...]) < 0.01
     }
 
+    /// Whether nothing at all is said: Qwen can make words up for silence.
+    static func isSilent(_ samples: ArraySlice<Float>) -> Bool {
+        (frameEnergy(Array(samples)).max() ?? 0) < 0.001
+    }
+
     private static func frameEnergy(_ samples: [Float]) -> [Float] {
         stride(from: 0, to: samples.count, by: frame).map { start in
             rms(samples[start ..< min(start + frame, samples.count)])
@@ -429,7 +561,7 @@ enum PauseChunker {
 ///
 /// Music and pictures need every gigabyte they can get — they check what's
 /// free before starting (GenerationSupport) — so as they start, the
-/// transcription models let go: the NVIDIA engines here, and Whisper in the
+/// transcription models let go: the MLX engines here, and Whisper in the
 /// Transcribe tab, which loads it again when next shown.
 enum ModelMemory {
     static let releaseTranscription = Notification.Name("ModelMemory.releaseTranscription")
