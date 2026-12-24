@@ -54,6 +54,12 @@ final class SavedTranscript {
 }
 
 extension SavedTranscript {
+    /// The segments from first to last. Each start is read once: read through
+    /// SwiftData at every comparison, an hour's took twenty times as long.
+    var orderedSegments: [SavedSegment] {
+        segments.map { ($0.startTime, $0) }.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
     /// Removes what is kept beside the record, the recording and its speech
     /// analysis, before the record itself is deleted. Every delete goes
     /// through here: the transcript screen's own used to leave the

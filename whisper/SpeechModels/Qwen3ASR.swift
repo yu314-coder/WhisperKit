@@ -1232,10 +1232,10 @@ class Qwen3ASRModel: Module {
                 let ids = MLXArray(tokenizer.encode(text: text).map { Int32($0) }).expandedDimensions(axis: 0)
                 return callAsFunction(inputIds: ids, cache: cache)[0..., -1, 0...]
             }
-            let likely = softmax(read("language").asType(.float32), axis: -1)[0]
+            let likely = softmax(read("language").asType(.float32), axis: -1)[0].asArray(Float.self)
             var likelihoods: [String: Float] = [:]
             for name in config.supportLanguages {
-                likelihoods[name] = likely[tokenizer.encode(text: " " + name)[0]].item(Float.self)
+                likelihoods[name] = likely[tokenizer.encode(text: " " + name)[0]]
             }
             let chosen = chooseLanguage(likelihoods)
             language = chosen

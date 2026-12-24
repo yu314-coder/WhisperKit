@@ -181,3 +181,48 @@ enum MusicRunMarker {
 
     static func end() { UserDefaults.standard.set(false, forKey: key) }
 }
+
+/// `eval`, once the app is on screen. Off it Metal refuses GPU work, and MLX
+/// ends the app over that (see GPUGate): a picture left while it was being
+/// decoded, between one check for cancelling and the next, was lost.
+func evalOnScreen(_ arrays: MLXArray...) {
+    GPUGate.waitUntilOpen()
+    eval(arrays)
+}
+
+/// `conv2d` over a few rows at a time, for pictures whose unfolded copy would
+/// take too much memory at once.
+///
+/// Each strip is padded by itself. Padding the whole picture first kept a
+/// second copy of it, half a gigabyte at 1024 px, at the decoders' peak.
+func convolvedInStrips(_ x: MLXArray, _ weight: MLXArray, padding: Int, rows: Int) -> MLXArray {
+    let height = x.dim(1)
+    var strips: [MLXArray] = []
+    for start in stride(from: 0, to: height, by: rows) {
+        let end = min(start + rows, height)
+        // With the rows beside it, and zeros only past the picture's edges.
+        let (low, high) = (max(0, start - padding), min(height, end + padding))
+        let piece = padded(x[0..., low ..< high],
+                           widths: [[0, 0], [padding - (start - low), padding - (high - end)], [padding, padding], [0, 0]])
+        let strip = conv2d(piece, weight)
+        evalOnScreen(strip)
+        strips.append(strip)
+    }
+    return concatenated(strips, axis: 1)
+}
+
+/// What a picture model made of the last prompt it read. Another take of it,
+/// or another size, paints from the same reading: reading again meant going
+/// through the text model's 3 to 10 GB for the same answer.
+final class LastReading<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: (key: String, value: Value)?
+
+    /// - Parameter key: all the reading depends on: the model and the prompt.
+    func value(for key: String, read: () throws -> Value) rethrows -> Value {
+        if let held = lock.withLock({ held }), held.key == key { return held.value }
+        let value = try read()
+        lock.withLock { held = (key, value) }
+        return value
+    }
+}

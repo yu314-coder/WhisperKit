@@ -28,6 +28,8 @@ struct LiveView: View {
     /// translating (TranscriptTranslator); nil writes what is said as said.
     @State private var translateInto: String?
     @State private var translations: [String: String] = [:]
+    /// Translated lines in the picked script (Traditional Chinese).
+    @State private var written: [String: String] = [:]
     /// The translated sentences beside what was said, and everything as
     /// said, for the translation switch.
     @State private var pairs: [(translated: String, spoken: String)] = []
@@ -37,6 +39,17 @@ struct LiveView: View {
         translateInto == nil ? .translation : TranslationDisplay(rawValue: displayRaw) ?? .both
     }
     @State private var translating: Task<Void, Never>?
+    /// Finished sentences that couldn't be translated, and the language they
+    /// are in once there are enough of them to say so.
+    @State private var left: Set<String> = []
+    @State private var untranslated: String?
+    @State private var problem = ""
+    /// Whether Canary is on this device; kept, as asking the disk at every
+    /// redraw while recording would be about three times a second.
+    @State private var canaryHere = false
+    /// Canary on its way, to translate what iOS can't.
+    @State private var canaryProgress: Double?
+    @State private var canaryTranslating = false
     @State private var startedAt: Date?
     @State private var finishing = false
     @State private var downloading = false
@@ -67,7 +80,10 @@ struct LiveView: View {
         .sheet(isPresented: $showAnalysis) {
             if let saved { SpeechAnalysisView(transcript: saved).presentationSizing(.page) }
         }
-        .onAppear { downloaded = engine.isDownloaded }
+        .onAppear {
+            downloaded = engine.isDownloaded
+            canaryHere = SpeechEngine.canary.isDownloaded
+        }
     }
 
     private var showsSpeak: Bool { speaks && availability.offersGeneration }
@@ -215,7 +231,7 @@ struct LiveView: View {
                     }
                 }
             }
-            if translateInto != nil {
+            if translateInto != nil, untranslated == nil || pairs.contains(where: { $0.translated != $0.spoken }) {
                 TranslationDisplayPicker(translatedInto: translateInto, spokenIn: nil)
             }
             if text.isEmpty && tail.isEmpty {
@@ -226,10 +242,13 @@ struct LiveView: View {
             } else {
                 words
             }
+            if let untranslated, let translateInto, !canaryTranslating {
+                untranslatedNote(from: untranslated, to: translateInto)
+            }
             if finishing {
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text("Finishing…").font(Studio.mono(10)).foregroundColor(Studio.mute)
+                    Text(canaryTranslating ? "Translating with Canary…" : "Finishing…").font(Studio.mono(10)).foregroundColor(Studio.mute)
                 }
             } else if saved != nil, !isRecording {
                 HStack {
@@ -242,6 +261,35 @@ struct LiveView: View {
                             .font(Studio.mono(10, weight: .semibold))
                             .foregroundColor(Studio.accent)
                     }
+                }
+            }
+        }
+    }
+
+    /// Says the words are as spoken, and offers what can be done about it.
+    private func untranslatedNote(from source: String, to target: String) -> some View {
+        let canary = SpeechEngine.canary
+        let possible = SpeechEngine.canaryTranslates(from: source, to: target)
+        let more = !possible ? ""
+            : isRecording && canaryHere ? " Canary will translate it when you tap Stop."
+            : isRecording ? " When you tap Stop, another model can."
+            : " NVIDIA's Canary, another model on this device, can: roughly, by listening to the recording again."
+        return VStack(alignment: .leading, spacing: 10) {
+            Label(problem + more, systemImage: "info.circle")
+                .font(Studio.text(13))
+                .foregroundColor(Studio.ink.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+            if let canaryProgress {
+                ProgressView(value: canaryProgress).tint(Studio.accent)
+                Text("\(Int(canaryProgress * 100))% of \(canary.sizeLabel)")
+                    .font(Studio.mono(10))
+                    .foregroundColor(Studio.mute)
+            } else if possible, saved != nil, !isRecording, !finishing {
+                Button { translateSavedWithCanary(from: source, to: target) } label: {
+                    Label(canaryHere ? "Translate" : "Download Canary (\(canary.sizeLabel)) and translate",
+                          systemImage: canaryHere ? "globe" : "arrow.down")
+                        .font(Studio.mono(11, weight: .semibold))
+                        .foregroundColor(Studio.accent)
                 }
             }
         }
@@ -384,8 +432,11 @@ struct LiveView: View {
                     saved = nil
                     copied = false
                     translations = [:]
+                    written = [:]
                     pairs = []
                     spoken = ""
+                    left = []
+                    untranslated = nil
                     let live = LiveTranscriber()
                     // A language iOS translates into is the one to write in:
                     // Nemotron listens for whatever is spoken — told one
@@ -393,7 +444,10 @@ struct LiveView: View {
                     // each finished sentence in another is translated.
                     // Measured on FLEURS, listening this way costs nothing.
                     let picked = language
-                    let translatable = picked != "auto" ? await TranscriptTranslator.canTranslate(into: picked) : false
+                    // Canary, where it's here, writes a few that iOS doesn't.
+                    let translatable = picked == "auto" ? false
+                        : SpeechEngine.canaryCanTranslate(from: "en", to: picked) ? true
+                        : await TranscriptTranslator.canTranslate(into: picked)
                     translateInto = translatable ? picked : nil
                     try await live.start(language: translateInto == nil ? engine.modelLanguage(for: picked) : "auto") { heard in
                         self.heard = heard
@@ -419,19 +473,28 @@ struct LiveView: View {
             return
         }
         spoken = heard.joined
+        /// Each line once: at half an hour, converting all of them at every
+        /// step made scrolling hitch.
+        func convertOnce(_ line: String) -> String {
+            if let done = written[line] { return done }
+            let new = convert(line)
+            written[line] = new
+            return new
+        }
         var shown: [String] = [], waiting: [String] = [], paired: [(translated: String, spoken: String)] = []
         for line in heard.done {
             if waiting.isEmpty, let translated = translations[line] {
-                shown.append(translated)
+                let text = convertOnce(translated)
+                shown.append(text)
                 // Kept as it was when it was already in the picked language.
-                paired.append((convert(translated), translated == line ? convert(line) : line))
+                paired.append((text, translated == line ? text : line))
             } else {
                 waiting.append(line)
             }
         }
         pairs = paired
         if !heard.pending.isEmpty { waiting.append(heard.pending) }
-        text = convert(shown.joined(separator: SpeechEngine.joinsWithoutSpaces(Languages.whisperCode(into)) ? "" : " "))
+        text = shown.joined(separator: SpeechEngine.joinsWithoutSpaces(Languages.whisperCode(into)) ? "" : " ")
         let spoken = waiting.first.flatMap(TranscriptTranslator.detect) ?? heard.language
         tail = waiting.joined(separator: SpeechEngine.joinsWithoutSpaces(spoken) ? "" : " ")
     }
@@ -442,13 +505,85 @@ struct LiveView: View {
         let lines = heard.done.filter { translations[$0] == nil }
         guard !lines.isEmpty else { return }
         translating = Task {
-            let translated = await TranscriptTranslator.shared.intoLanguage(lines, target: into)
-            for (line, text) in zip(lines, translated) { translations[line] = text }
+            let done = await TranscriptTranslator.shared.intoLanguage(lines, target: into)
+            guard !Task.isCancelled else { return }
+            for (line, text) in zip(lines, done.texts) { translations[line] = text }
+            left.formUnion(done.left.map { lines[$0] })
+            await noteUntranslated(heard.done.filter(left.contains), of: heard.done, into: into)
+            guard !Task.isCancelled else { return }
             translating = nil
             show(heard)
             translateFinished()
         }
     }
+
+    private func noteUntranslated(_ left: [String], of texts: [String], into: String) async {
+        let source = TranscriptTranslator.untranslated(left, of: texts)
+        if let source { problem = await TranscriptTranslator.problem(from: source, to: into) }
+        untranslated = source
+    }
+
+    /// The recording as Canary translates it; nil where it can't, or
+    /// heard nothing.
+    private func byCanary(_ url: URL, from source: String, to target: String) async
+        -> (translated: TranscriptionResult, spoken: TranscriptionResult)? {
+        canaryTranslating = true
+        defer { canaryTranslating = false }
+        guard let samples = try? await AudioConverter.samples(of: url),
+              let both = try? await SpeechRunner.shared.translate(samples, from: source, to: target),
+              !both.translated.text.isEmpty else { return nil }
+        return both
+    }
+
+    /// Fetches Canary if need be, then translates the transcript just saved.
+    private func translateSavedWithCanary(from source: String, to target: String) {
+        guard let record = saved, let path = record.audioFilePath else { return }
+        let canary = SpeechEngine.canary
+        message = nil
+        Task {
+            if !canary.isDownloaded {
+                canaryProgress = 0
+                do {
+                    try await WeightFetcher.fetch(canary.files, into: canary.directory,
+                                                  expected: WeightFile.topLevelNames(canary.files),
+                                                  progress: { canaryProgress = $0.fraction }, note: { _ in })
+                } catch {
+                    canaryProgress = nil
+                    if !(error is CancellationError) {
+                        message = "The download stopped: \(error.localizedDescription) Tap Download to carry on."
+                    }
+                    return
+                }
+                canaryProgress = nil
+                canaryHere = canary.isDownloaded
+            }
+            // Something else may have been recorded, or this deleted, meanwhile.
+            guard !isRecording, !finishing, saved === record, !record.isDeleted, record.modelContext != nil else { return }
+            finishing = true
+            let both = await byCanary(AudioFiles.urlForRelativePath(path), from: source, to: target)
+            await SpeechRunner.shared.unload()
+            if let both, !record.isDeleted, record.modelContext != nil {
+                show(both)
+                fill(record, with: both.translated, spoken: both.spoken, text: both.translated.text, convert: { $0 })
+                record.title = Self.title(of: both.translated.text)
+                record.modelName = Self.canaryName
+                try? modelContext.save()
+            } else {
+                message = "Canary couldn't translate this recording. The transcript is kept as it was spoken."
+            }
+            finishing = false
+        }
+    }
+
+    /// Puts Canary's translation on screen in place of what was there.
+    private func show(_ both: (translated: TranscriptionResult, spoken: TranscriptionResult)) {
+        untranslated = nil
+        text = both.translated.text
+        spoken = both.spoken.text
+        pairs = zip(both.translated.segments, both.spoken.segments).map { ($0.text, $1.text) }
+    }
+
+    private static let canaryName = "\(SpeechEngine.nemotron.displayName) · live · translated by Canary"
 
     private func stop() {
         guard let live = transcriber else { return }
@@ -464,10 +599,26 @@ struct LiveView: View {
             // The whole recording in the picked language, cut into lines as
             // it is saved.
             var asSpoken: TranscriptionResult?
+            var byOther: String?
             if let into {
                 let texts = result.segments.map(\.text)
-                let out = await TranscriptTranslator.shared.intoLanguage(texts, target: into)
-                if out != texts {
+                // Nearly all were translated while recording. Estonian is told
+                // from the whole transcript, so that goes through whole.
+                let done = translations, failed = self.left
+                let rest = await Task.detached(priority: .userInitiated) {
+                    let all = TranscriptTranslator.detect(texts.joined(separator: " ")) == "et"
+                    return texts.indices.filter { all || done[texts[$0]] == nil || failed.contains(texts[$0]) }
+                }.value
+                let (now, stillLeft) = await TranscriptTranslator.shared.intoLanguage(rest.map { texts[$0] }, target: into)
+                var out = texts.map { done[$0] ?? $0 }
+                for (index, text) in zip(rest, now) { out[index] = text }
+                let left = stillLeft.map { rest[$0] }
+                await noteUntranslated(left.map { texts[$0] }, of: texts, into: into)
+                if let source = untranslated, SpeechEngine.canaryCanTranslate(from: source, to: into),
+                   let both = await byCanary(url, from: source, to: into) {
+                    show(both)
+                    (result, asSpoken, byOther) = (both.translated, both.spoken, Self.canaryName)
+                } else if out != texts {
                     asSpoken = result
                     result = TranscriptTranslator.result(result, texts: out, language: into)
                 }
@@ -481,6 +632,10 @@ struct LiveView: View {
             if full.isEmpty {
                 try? FileManager.default.removeItem(at: url)
                 message = "Nothing was heard. Check that the microphone isn't muted, and speak a little closer."
+                // Told one language and hearing another, Nemotron writes nothing.
+                if into == nil, script != "auto" {
+                    message! += " If you weren't speaking \(languageName(script)), choose Auto-detect."
+                }
             } else {
                 text = full
                 if let asSpoken {
@@ -490,7 +645,7 @@ struct LiveView: View {
                     }
                 }
                 let envelope = await Task.detached(priority: .userInitiated) { AudioConverter.peakEnvelope(of: url)?.buckets }.value
-                save(url: url, result: result, text: full, envelope: envelope, convert: convert, spoken: asSpoken)
+                save(url: url, result: result, text: full, envelope: envelope, convert: convert, spoken: asSpoken, modelName: byOther)
             }
             finishing = false
         }
@@ -500,19 +655,35 @@ struct LiveView: View {
     /// - Parameter spoken: where `result` is a translation, the result as
     ///   spoken, line for line; kept beside it.
     private func save(url: URL, result: TranscriptionResult, text: String, envelope: [Float]?,
-                      convert: (String) -> String, spoken: TranscriptionResult?) {
+                      convert: (String) -> String, spoken: TranscriptionResult?, modelName: String?) {
         let stamp = Self.stampFormatter.string(from: Date())
         let audio = try? AudioFiles.saveAudio(from: url, suggestedName: "Live_\(stamp)", movingSource: true)
-        let firstLine = text.components(separatedBy: .newlines).first ?? ""
         let record = SavedTranscript(
-            title: firstLine.count > 50 ? String(firstLine.prefix(50)) + "…" : firstLine,
+            title: Self.title(of: text),
             duration: Double(result.segments.last?.end ?? 0),
             languageCode: language == "auto" ? nil : language,
-            modelName: "\(engine.displayName) · live\(spoken != nil ? " · translated" : "")",
+            modelName: modelName ?? "\(engine.displayName) · live\(spoken != nil ? " · translated" : "")",
             fullText: text,
             audioFilePath: audio,
             waveform: envelope
         )
+        modelContext.insert(record)   // before its segments: saving them is much quicker
+        fill(record, with: result, spoken: spoken, text: text, convert: convert)
+        try? modelContext.save()
+        saved = record
+    }
+
+    private static func title(of text: String) -> String {
+        let firstLine = text.components(separatedBy: .newlines).first ?? ""
+        return firstLine.count > 50 ? String(firstLine.prefix(50)) + "…" : firstLine
+    }
+
+    /// The transcript's words, and those spoken beside them where `result`
+    /// is a translation; in place of any it has.
+    private func fill(_ record: SavedTranscript, with result: TranscriptionResult, spoken: TranscriptionResult?,
+                      text: String, convert: (String) -> String) {
+        record.fullText = text
+        for old in record.segments { modelContext.delete(old) }
         if let spoken {
             // Live can follow a switch between languages; one detected for
             // the whole is only a guess, so "auto" unless the text agrees.
@@ -524,9 +695,6 @@ struct LiveView: View {
             return SavedSegment(startTime: Double(line.start), endTime: Double(line.end), text: convert(line.text),
                                 originalText: said == line.text ? nil : said)
         }
-        modelContext.insert(record)
-        try? modelContext.save()
-        saved = record
     }
 
     private static let stampFormatter: DateFormatter = {
@@ -560,7 +728,7 @@ struct LiveView: View {
                 }
             }
             .safeAreaInset(edge: .top) {
-                Text("The language to write in. Speak another and each sentence is translated into it, on this device. Auto-detect writes what you say as you say it.")
+                Text("The language to write in. Speak another and each sentence is translated into it, on this device. iOS can't translate Czech, Slovak, Hungarian, Romanian, Bulgarian, Croatian or Estonian; for those, the Canary model can write English after you tap Stop. Auto-detect writes what you say as you say it.")
                     .font(Studio.text(13))
                     .foregroundColor(Studio.mute)
                     .fixedSize(horizontal: false, vertical: true)

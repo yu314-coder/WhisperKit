@@ -16,13 +16,9 @@ final class TranscriptPlayer: ObservableObject {
     func load(audioURL: URL) {
         stop()
         do {
-            // Configure session for playback (not record), so we get to use the loudspeaker.
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-            try? session.setActive(true)
-
+            // The audio session waits for play(): taking it here turned down
+            // other apps' music, and ended a recording, on opening a transcript.
             let p = try AVAudioPlayer(contentsOf: audioURL)
-            p.prepareToPlay()
             duration = p.duration
             player = p
             currentTime = 0
@@ -44,6 +40,10 @@ final class TranscriptPlayer: ObservableObject {
 
     func play() {
         guard let p = player else { return }
+        // For playback (not record), so we get to use the loudspeaker.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? session.setActive(true)
         p.play()
         isPlaying = true
         startTimer()

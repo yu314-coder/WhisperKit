@@ -60,17 +60,17 @@ struct FluxVAEDecoder {
         x = resnet(x, "decoder.mid_block.resnets.0")
         x = midAttention(x, "decoder.mid_block.attentions.0")
         x = resnet(x, "decoder.mid_block.resnets.1")
-        eval(x)
+        evalOnScreen(x)
         for block in 0 ..< 4 {
             for layer in 0 ..< 3 {
                 if isCancelled() { throw CancellationError() }
                 x = resnet(x, "decoder.up_blocks.\(block).resnets.\(layer)")
-                eval(x)
+                evalOnScreen(x)
             }
             if block < 3 {
                 x = repeated(repeated(x, count: 2, axis: 1), count: 2, axis: 2)
                 x = conv(x, "decoder.up_blocks.\(block).upsamplers.0.conv")
-                eval(x)
+                evalOnScreen(x)
             }
         }
         x = conv(silu(groupNorm(x, "decoder.conv_norm_out")), "decoder.conv_out")
@@ -88,15 +88,7 @@ struct FluxVAEDecoder {
         let rowBytes = width * channels * kernel * 2
         var y: MLXArray
         if kernel > 1, rowBytes * height > Self.unfoldBudget {
-            let rows = max(1, Self.unfoldBudget / rowBytes)
-            let padded = padded(x, widths: [[0, 0], [padding, padding], [padding, padding], [0, 0]])
-            var strips: [MLXArray] = []
-            for start in stride(from: 0, to: height, by: rows) {
-                let strip = conv2d(padded[0..., start ..< min(start + rows, height) + 2 * padding], weight)
-                eval(strip)
-                strips.append(strip)
-            }
-            y = concatenated(strips, axis: 1)
+            y = convolvedInStrips(x, weight, padding: padding, rows: max(1, Self.unfoldBudget / rowBytes))
         } else {
             y = conv2d(x, weight, padding: [padding, padding])
         }
@@ -116,7 +108,7 @@ struct FluxVAEDecoder {
                 .reshaped(-1, Self.groups, perGroup)
             sum = sum + strip.sum(axes: [0, 2])
             squares = squares + (strip * strip).sum(axes: [0, 2])
-            eval(sum, squares)
+            evalOnScreen(sum, squares)
         }
         let count = Float(height * width * perGroup)
         let mean = sum / count
@@ -128,7 +120,7 @@ struct FluxVAEDecoder {
 
     private func resnet(_ x: MLXArray, _ name: String) -> MLXArray {
         var y = conv(silu(groupNorm(x, "\(name).norm1")), "\(name).conv1")
-        eval(y)
+        evalOnScreen(y)
         y = conv(silu(groupNorm(y, "\(name).norm2")), "\(name).conv2")
         let shortcut = weights["\(name).conv_shortcut.weight"] != nil ? conv(x, "\(name).conv_shortcut", padding: 0) : x
         return shortcut + y
@@ -148,7 +140,7 @@ struct FluxVAEDecoder {
         for start in stride(from: 0, to: count, by: 2048) {
             let chunk = scaledDotProductAttention(queries: q[0..., 0..., start ..< min(start + 2048, count)], keys: k,
                                                   values: v, scale: pow(Float(channels), -0.5), mask: nil)
-            eval(chunk)
+            evalOnScreen(chunk)
             chunks.append(chunk)
         }
         let attended = concatenated(chunks, axis: 2)[0..., 0]

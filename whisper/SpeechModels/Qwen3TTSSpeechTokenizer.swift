@@ -1410,6 +1410,12 @@ final class Qwen3TTSSpeechTokenizer: Module {
                 }
             }
 
+            // Transposing only changes how the file is read, and MLX's
+            // convolutions copied these into order at every step, 220 MB for
+            // a third of a second of speech. Copied once here instead.
+            // (Not in mlx-audio-swift.)
+            if v.ndim == 3, k.contains("conv.weight"), v.dim(1) > 1, v.dim(2) > 1 { v = contiguous(v) }
+
             // Remap: upsample.X.Y.rest → upsample.X.layers.Y.rest
             // MLXNN unflattened() creates .array for numeric keys, but UpsampleLayer
             // exposes children via named "layers" property, so we insert "layers."

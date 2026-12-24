@@ -65,28 +65,16 @@ struct ZImageTransformer {
         }
     }
 
-    /// The model's output for `patches` (n, 64) at noise level `sigma`, given
-    /// the prompt's states (tokens, 2560). Returns (n, 64), float32.
+    /// The prompt's states (tokens, 2560) as the joint blocks take them:
+    /// normed, projected, padded with the learned pad token, and refined on
+    /// their own. Neither the picture nor the noise level enters into it, so
+    /// it's done once a picture.
     ///
     /// - Parameter extra: Ming's second caption, already at the model's
     ///   width (tokens, 3840), joined after the first once that's projected.
     ///   With it there's no learned padding: the rotary table says how many
     ///   tokens are real, and the rest are left out (upstream masks them).
-    func callAsFunction(_ patches: MLXArray, caption: MLXArray, extra: MLXArray? = nil, sigma: Float, rotary: Rotary,
-                        isCancelled: () -> Bool = { false }) throws -> MLXArray {
-        let imageCount = patches.dim(0)
-        let time = timestepEmbedding((1 - sigma) * 1000)
-        let adaln = linear(silu(linear(time, "t_embedder.mlp.0")), "t_embedder.mlp.2")
-
-        // The image, refined on its own.
-        var x = linear(patches.expandedDimensions(axis: 0).asType(.bfloat16), "all_x_embedder.2-1")
-        let imageRotary = (rotary.cos[..<imageCount], rotary.sin[..<imageCount])
-        for block in 0 ..< Self.refiners {
-            x = try self.block(x, "noise_refiner.\(block)", rotary: imageRotary, adaln: adaln)
-        }
-
-        // The prompt: normed, projected, padded with the learned pad token,
-        // refined on its own.
+    func refined(caption: MLXArray, extra: MLXArray? = nil, imageCount: Int, rotary: Rotary) throws -> MLXArray {
         let count = caption.dim(0)
         let padded = count + (Self.sequenceMultiple - count % Self.sequenceMultiple) % Self.sequenceMultiple
         var c = rmsNorm(caption.asType(.float32), weight: weights["cap_embedder.0.weight"]!.asType(.float32), eps: 1e-5)
@@ -102,9 +90,26 @@ struct ZImageTransformer {
         for block in 0 ..< Self.refiners {
             cap = try self.block(cap, "context_refiner.\(block)", rotary: captionRotary, adaln: nil)
         }
+        return cap
+    }
+
+    /// The model's output for `patches` (n, 64) at noise level `sigma`, given
+    /// the prompt as `refined` leaves it. Returns (n, 64), float32.
+    func callAsFunction(_ patches: MLXArray, prompt: MLXArray, sigma: Float, rotary: Rotary,
+                        isCancelled: () -> Bool = { false }) throws -> MLXArray {
+        let imageCount = patches.dim(0)
+        let time = timestepEmbedding((1 - sigma) * 1000)
+        let adaln = linear(silu(linear(time, "t_embedder.mlp.0")), "t_embedder.mlp.2")
+
+        // The image, refined on its own.
+        var x = linear(patches.expandedDimensions(axis: 0).asType(.bfloat16), "all_x_embedder.2-1")
+        let imageRotary = (rotary.cos[..<imageCount], rotary.sin[..<imageCount])
+        for block in 0 ..< Self.refiners {
+            x = try self.block(x, "noise_refiner.\(block)", rotary: imageRotary, adaln: adaln)
+        }
 
         // Together, image first.
-        var h = concatenated([x, cap], axis: 1)
+        var h = concatenated([x, prompt], axis: 1)
         for layer in 0 ..< Self.layers {
             if isCancelled() { throw CancellationError() }
             h = try block(h, "layers.\(layer)", rotary: (rotary.cos, rotary.sin), adaln: adaln)
@@ -173,7 +178,7 @@ struct ZImageTransformer {
         var fed = norm(linear(silu(gate) * linear(input, "\(f).w3"), "\(f).w2"), "\(name).ffn_norm2")
         if let gateFeed { fed = gateFeed * fed }
         h = h + fed
-        eval(h)
+        evalOnScreen(h)
         return h
     }
 
@@ -230,6 +235,8 @@ struct ZImagePipeline {
     private static let scalingFactor: Float = 0.3611
     private static let shiftFactor: Float = 0.1159
 
+    private static let lastReading = LastReading<MLXArray>()
+
     let directory: URL
 
     static func sigmas(steps: Int = steps, shift: Double = 3) -> [Float] {
@@ -245,19 +252,21 @@ struct ZImagePipeline {
                   isCancelled: () -> Bool = { false },
                   progress: (SDPipeline.Stage) -> Void = { _ in }) throws -> CGImage {
         progress(.readingPrompt)
-        let caption = try StageMemory.withoutCache { () throws -> MLXArray in
-            let tokenizer = try ACETokenizer(vocabularyURL: directory.appendingPathComponent(File.vocabulary),
-                                             mergesURL: directory.appendingPathComponent(File.merges))
-            let text = "<|im_start|>user\n\(prompt)<|im_end|>\n<|im_start|>assistant\n"
-            let ids = Array(tokenizer.encode(text, appendEndOfText: false).prefix(512))
-            var encoder = ACEQwen3(weights: try SanaPipeline.load(File.text, from: directory),
-                                   config: .zimageText, prefix: "")
-            encoder.quantizationBits = 8
-            let states = try encoder.states(inputIDs: MLXArray(ids).reshaped(1, -1), valid: ids.count,
-                                            after: [35], isCancelled: isCancelled)
-            let caption = states[0][0].asType(.bfloat16)
-            eval(caption)
-            return caption
+        let caption = try Self.lastReading.value(for: "\(directory.path)\n\(prompt)") {
+            try StageMemory.withoutCache { () throws -> MLXArray in
+                let tokenizer = try ACETokenizer(vocabularyURL: directory.appendingPathComponent(File.vocabulary),
+                                                 mergesURL: directory.appendingPathComponent(File.merges))
+                let text = "<|im_start|>user\n\(prompt)<|im_end|>\n<|im_start|>assistant\n"
+                let ids = Array(tokenizer.encode(text, appendEndOfText: false).prefix(512))
+                var encoder = ACEQwen3(weights: try SanaPipeline.load(File.text, from: directory),
+                                       config: .zimageText, prefix: "")
+                encoder.quantizationBits = 8
+                let states = try encoder.states(inputIDs: MLXArray(ids).reshaped(1, -1), valid: ids.count,
+                                                after: [35], isCancelled: isCancelled)
+                let caption = states[0][0].asType(.bfloat16)
+                eval(caption)
+                return caption
+            }
         }
 
         let (rows, columns) = (height / 16, width / 16)
@@ -274,10 +283,11 @@ struct ZImagePipeline {
         try StageMemory.withoutCache {
             let transformer = ZImageTransformer(weights: try SanaPipeline.load(File.transformer, from: directory))
             let rotary = ZImageTransformer.Rotary(rows: rows, columns: columns, captionLength: padded)
+            let refined = try transformer.refined(caption: caption, imageCount: rows * columns, rotary: rotary)
             for step in 0 ..< Self.steps {
                 if isCancelled() { throw CancellationError() }
                 progress(.step(step + 1, of: Self.steps))
-                let out = try transformer(latents, caption: caption, sigma: sigmas[step], rotary: rotary,
+                let out = try transformer(latents, prompt: refined, sigma: sigmas[step], rotary: rotary,
                                           isCancelled: isCancelled)
                 latents = latents - (sigmas[step + 1] - sigmas[step]) * out
                 eval(latents)

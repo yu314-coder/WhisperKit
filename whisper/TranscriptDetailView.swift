@@ -63,7 +63,7 @@ struct TranscriptDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
         .onAppear {
-            sortedSegments = transcript.segments.sorted { $0.startTime < $1.startTime }
+            sortedSegments = transcript.orderedSegments
             loadAudio()
         }
         // Recompute the highlight only when the playhead crosses a boundary.

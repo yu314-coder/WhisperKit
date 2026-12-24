@@ -39,7 +39,7 @@ struct SanaDecoderHead {
             for layer in 0 ..< 3 {
                 if isCancelled() { throw CancellationError() }
                 x = vitBlock(x, "up_blocks.\(block).\(layer + (block < 5 ? 1 : 0))")
-                eval(x)
+                evalOnScreen(x)
             }
         }
         return x
@@ -54,16 +54,7 @@ struct SanaDecoderHead {
         let rowBytes = width * channels * kernel * 2
         var y: MLXArray
         if groups == 1, kernel > 1, rowBytes * height > Self.unfoldBudget {
-            let rows = max(1, Self.unfoldBudget / rowBytes)
-            let padded = padded(x, widths: [[0, 0], [padding, padding], [padding, padding], [0, 0]])
-            var strips: [MLXArray] = []
-            for start in stride(from: 0, to: height, by: rows) {
-                let end = min(start + rows, height)
-                let strip = conv2d(padded[0..., start ..< end + 2 * padding], weight)
-                eval(strip)
-                strips.append(strip)
-            }
-            y = concatenated(strips, axis: 1)
+            y = convolvedInStrips(x, weight, padding: padding, rows: max(1, Self.unfoldBudget / rowBytes))
         } else {
             y = conv2d(x, weight, padding: [padding, padding], groups: groups)
         }
@@ -120,7 +111,7 @@ struct SanaDecoderHead {
             .reshaped(1, height, width, -1)
             .asType(.float16)
         let out = norm(matmul(attended, weights["\(attention).to_out.weight"]!.T), "\(attention).norm_out") + x
-        eval(out)
+        evalOnScreen(out)
 
         let feed = "\(name).conv_out"
         var g = silu(conv(out, "\(feed).conv_inverted", padding: 0))

@@ -86,7 +86,7 @@ struct SpeechAnalysisView: View {
 
     private func analyze() async {
         // Read here: the transcript's records belong to the main actor.
-        var lines = transcript.segments.sorted { $0.startTime < $1.startTime }.map {
+        var lines = transcript.orderedSegments.map {
             SpeechTextAnalysis.Line(start: $0.startTime, end: $0.endTime,
                                     text: $0.originalText ?? $0.text, speaker: $0.speaker)
         }

@@ -42,6 +42,7 @@ struct SanaPipeline {
     static let width = 1024
     static let height = 1024
     static let steps = 2
+    private static let lastReading = LastReading<(MLMultiArray, MLMultiArray, [[Float]], [[Float]])>()
     /// Latents are a 32nd of the image on each side, 32 channels.
     private static let latentShape = [1, 32, 32, 32]
     private static let sigmaData = 0.5
@@ -83,21 +84,23 @@ struct SanaPipeline {
 
             // The prompt: Gemma, then SANA's caption projection, on the GPU.
             progress(.readingPrompt)
-            let (caption, captionBias, modulation, embedded) = try StageMemory.withoutCache {
-                () throws -> (MLMultiArray, MLMultiArray, [[Float]], [[Float]]) in
-                let tokenizer = try GemmaTokenizer(url: directory.appendingPathComponent(File.tokenizer))
-                let ids = SanaCaption.tokens(for: prompt, tokenizer: tokenizer)
-                let gemma = Gemma2Encoder(weights: try Self.load(File.gemma, from: directory))
-                let states = try gemma(ids, isCancelled: isCancelled)
-                eval(states)
-                let extras = try MappedWeights.load(url: directory.appendingPathComponent(extrasFile))
-                let (projected, real) = SanaCaption.project(states, extras: extras)
-                var bias = [Float](repeating: -10_000, count: SanaCaption.length)
-                for index in 0 ..< real { bias[index] = 0 }
-                return (try SDPipeline.multiArray(projected.asArray(Float.self), shape: [1, SanaCaption.length, projected.dim(2)]),
-                        try SDPipeline.multiArray(bias, shape: [1, 1, SanaCaption.length]),
-                        (0 ..< Self.steps).map { extras["modulation"]![$0].asArray(Float.self) },
-                        (0 ..< Self.steps).map { extras["embedded"]![$0].asArray(Float.self) })
+            let (caption, captionBias, modulation, embedded) = try Self.lastReading.value(for: "\(directory.path) \(extrasFile)\n\(prompt)") {
+                try StageMemory.withoutCache {
+                    () throws -> (MLMultiArray, MLMultiArray, [[Float]], [[Float]]) in
+                    let tokenizer = try GemmaTokenizer(url: directory.appendingPathComponent(File.tokenizer))
+                    let ids = SanaCaption.tokens(for: prompt, tokenizer: tokenizer)
+                    let gemma = Gemma2Encoder(weights: try Self.load(File.gemma, from: directory))
+                    let states = try gemma(ids, isCancelled: isCancelled)
+                    eval(states)
+                    let extras = try MappedWeights.load(url: directory.appendingPathComponent(extrasFile))
+                    let (projected, real) = SanaCaption.project(states, extras: extras)
+                    var bias = [Float](repeating: -10_000, count: SanaCaption.length)
+                    for index in 0 ..< real { bias[index] = 0 }
+                    return (try SDPipeline.multiArray(projected.asArray(Float.self), shape: [1, SanaCaption.length, projected.dim(2)]),
+                            try SDPipeline.multiArray(bias, shape: [1, 1, SanaCaption.length]),
+                            (0 ..< Self.steps).map { extras["modulation"]![$0].asArray(Float.self) },
+                            (0 ..< Self.steps).map { extras["embedded"]![$0].asArray(Float.self) })
+                }
             }
             if isCancelled() { throw CancellationError() }
 

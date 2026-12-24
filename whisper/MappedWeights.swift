@@ -46,16 +46,27 @@ enum MappedWeights {
         private static let lock = NSLock()
         nonisolated(unsafe) private static var lengths: [UnsafeMutableRawPointer: Int] = [:]
 
+        /// The last count, and when the next is due (uptime, ns).
+        nonisolated(unsafe) private static var counted: Int64 = 0
+        nonisolated(unsafe) private static var nextCount: UInt64 = 0
+
         static func add(_ base: UnsafeMutableRawPointer, _ length: Int) {
-            lock.withLock { lengths[base] = length }
+            lock.withLock { (lengths[base], nextCount) = (length, 0) }
         }
 
         static func remove(_ base: UnsafeMutableRawPointer) {
-            _ = lock.withLock { lengths.removeValue(forKey: base) }
+            lock.withLock { (lengths[base], nextCount) = (nil, 0) }
         }
 
+        /// Counting walks every page: 0.1 s and more of processor time for
+        /// the largest models, and the gauge asks twice a second. So it takes
+        /// up a twentieth of the time at most; in between, the last count
+        /// stands. A file mapped or let go of is counted at once.
         static var residentBytes: Int64 {
             lock.withLock {
+                guard !lengths.isEmpty else { return 0 }
+                let began = DispatchTime.now().uptimeNanoseconds
+                guard began >= nextCount else { return counted }
                 let page = Int(vm_page_size)
                 var total: Int64 = 0
                 for (base, length) in lengths {
@@ -63,6 +74,8 @@ enum MappedWeights {
                     guard mincore(base, length, &flags) == 0 else { continue }
                     total += Int64(flags.reduce(0) { $0 + Int($1 & 1) }) * Int64(page)
                 }
+                let ended = DispatchTime.now().uptimeNanoseconds
+                (counted, nextCount) = (total, ended + 19 * (ended - began))
                 return total
             }
         }

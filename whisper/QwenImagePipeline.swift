@@ -236,6 +236,7 @@ struct QwenImagePipeline {
     static let sigmas: [Float] = [1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0]
     static var steps: Int { sigmas.count - 1 }
     private static let system = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
+    private static let lastReading = LastReading<MLXArray>()
 
     let directory: URL
     /// 8, or 4 for the smaller build.
@@ -247,21 +248,23 @@ struct QwenImagePipeline {
                   isCancelled: () -> Bool = { false },
                   progress: (SDPipeline.Stage) -> Void = { _ in }) throws -> CGImage {
         progress(.readingPrompt)
-        let caption = try StageMemory.withoutCache { () throws -> MLXArray in
-            let tokenizer = try ACETokenizer(vocabularyURL: directory.appendingPathComponent(File.vocabulary),
-                                             mergesURL: directory.appendingPathComponent(File.merges))
-            let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? " " : prompt
-            let dropped = tokenizer.encode(Self.system, appendEndOfText: false).count
-            let ids = tokenizer.encode("\(Self.system)<|im_start|>user\n\(text)<|im_end|>\n<|im_start|>assistant\n",
-                                       appendEndOfText: false)
-            var encoder = ACEQwen3(weights: try SanaPipeline.load(File.text(bits: bits), from: directory),
-                                   config: .qwenImageText, prefix: "")
-            encoder.quantizationBits = bits
-            let states = try encoder.states(inputIDs: MLXArray(ids).reshaped(1, -1), valid: ids.count,
-                                            after: [36], isCancelled: isCancelled)
-            let caption = states[0][0, dropped...].asType(.bfloat16)
-            eval(caption)
-            return caption
+        let caption = try Self.lastReading.value(for: "\(directory.path) \(bits)\n\(prompt)") {
+            try StageMemory.withoutCache { () throws -> MLXArray in
+                let tokenizer = try ACETokenizer(vocabularyURL: directory.appendingPathComponent(File.vocabulary),
+                                                 mergesURL: directory.appendingPathComponent(File.merges))
+                let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? " " : prompt
+                let dropped = tokenizer.encode(Self.system, appendEndOfText: false).count
+                let ids = tokenizer.encode("\(Self.system)<|im_start|>user\n\(text)<|im_end|>\n<|im_start|>assistant\n",
+                                           appendEndOfText: false)
+                var encoder = ACEQwen3(weights: try SanaPipeline.load(File.text(bits: bits), from: directory),
+                                       config: .qwenImageText, prefix: "")
+                encoder.quantizationBits = bits
+                let states = try encoder.states(inputIDs: MLXArray(ids).reshaped(1, -1), valid: ids.count,
+                                                after: [36], isCancelled: isCancelled)
+                let caption = states[0][0, dropped...].asType(.bfloat16)
+                eval(caption)
+                return caption
+            }
         }
 
         let (rows, columns) = (height / 16, width / 16)

@@ -220,27 +220,36 @@ private final class CanaryAttention: Module {
         super.init()
     }
 
-    func callAsFunction(
-        _ x: MLXArray,
-        keyValue: MLXArray,
-        mask: MLXArray? = nil
-    ) -> MLXArray {
-        let batch = x.dim(0)
-        let targetTime = x.dim(1)
-        let sourceTime = keyValue.dim(1)
+    /// Heads first: [batch, heads, time, headDim].
+    func keysAndValues(_ x: MLXArray) -> (MLXArray, MLXArray) {
+        (split(kProj(x)), split(vProj(x)))
+    }
 
-        let q = qProj(x).reshaped(batch, targetTime, numHeads, headDim).transposed(0, 2, 1, 3)
-        let k = kProj(keyValue).reshaped(batch, sourceTime, numHeads, headDim).transposed(0, 2, 1, 3)
-        let v = vProj(keyValue).reshaped(batch, sourceTime, numHeads, headDim).transposed(0, 2, 1, 3)
-
+    func callAsFunction(_ x: MLXArray, keys: MLXArray, values: MLXArray, mask: MLXArray? = nil) -> MLXArray {
         let attended = MLXFast.scaledDotProductAttention(
-            queries: q,
-            keys: k,
-            values: v,
+            queries: split(qProj(x)),
+            keys: keys,
+            values: values,
             scale: scale,
             mask: mask
         )
-        return outProj(attended.transposed(0, 2, 1, 3).reshaped(batch, targetTime, -1))
+        return outProj(attended.transposed(0, 2, 1, 3).reshaped(x.dim(0), x.dim(1), -1))
+    }
+
+    private func split(_ x: MLXArray) -> MLXArray {
+        x.reshaped(x.dim(0), x.dim(1), numHeads, headDim).transposed(0, 2, 1, 3)
+    }
+}
+
+/// What the decoder has worked out for the text so far and for the speech, so
+/// each new token costs one token's work rather than the whole text's.
+public final class CanaryDecoderCache {
+    fileprivate var text: [KVCacheSimple]
+    fileprivate var speech: [(keys: MLXArray, values: MLXArray)?]
+
+    init(layers: Int) {
+        text = (0..<layers).map { _ in KVCacheSimple() }
+        speech = Array(repeating: nil, count: layers)
     }
 }
 
@@ -267,11 +276,15 @@ private final class CanaryDecoderBlock: Module {
     func callAsFunction(
         _ x: MLXArray,
         encoderOutput: MLXArray,
-        encoderMask: MLXArray? = nil,
-        selfAttentionMask: MLXArray? = nil
+        encoderMask: MLXArray?,
+        selfAttentionMask: MLXArray?,
+        cache: CanaryDecoderCache,
+        layer: Int
     ) -> MLXArray {
         let selfNorm = selfAttentionNorm(x)
-        var out = x + selfAttention(selfNorm, keyValue: selfNorm, mask: selfAttentionMask)
+        let (newKeys, newValues) = selfAttention.keysAndValues(selfNorm)
+        let (keys, values) = cache.text[layer].update(keys: newKeys, values: newValues)
+        var out = x + selfAttention(selfNorm, keys: keys, values: values, mask: selfAttentionMask)
 
         let crossMask: MLXArray?
         if let encoderMask {
@@ -281,7 +294,9 @@ private final class CanaryDecoderBlock: Module {
             crossMask = nil
         }
 
-        out = out + crossAttention(crossAttentionNorm(out), keyValue: encoderOutput, mask: crossMask)
+        let speech = cache.speech[layer] ?? crossAttention.keysAndValues(encoderOutput)
+        cache.speech[layer] = speech
+        out = out + crossAttention(crossAttentionNorm(out), keys: speech.keys, values: speech.values, mask: crossMask)
         out = out + feedForward2(relu(feedForward1(feedForwardNorm(out))))
         return out
     }
@@ -305,29 +320,36 @@ public final class CanaryDecoder: Module {
         super.init()
     }
 
+    /// The likelihoods of the token after `tokens`, which follow those
+    /// already in `cache`.
     public func callAsFunction(
         _ tokens: MLXArray,
         encoderOutput: MLXArray,
         encoderMask: MLXArray? = nil,
-        startPosition: Int = 0
+        cache: CanaryDecoderCache
     ) -> MLXArray {
         let batch = tokens.dim(0)
         let time = tokens.dim(1)
         var x = embedding(tokens)
-        x = x + positionEmbedding(batch: batch, length: time, startPosition: startPosition, dtype: x.dtype)
+        x = x + positionEmbedding(batch: batch, length: time, startPosition: cache.text[0].offset, dtype: x.dtype)
         x = embeddingLayerNorm(x)
 
+        // The prompt goes in at once; after it, a token at a time sees all before it.
         let selfMask = time > 1 ? MultiHeadAttention.createAdditiveCausalMask(time).asType(x.dtype) : nil
-        for block in blocks {
+        for (layer, block) in blocks.enumerated() {
             x = block(
                 x,
                 encoderOutput: encoderOutput,
                 encoderMask: encoderMask,
-                selfAttentionMask: selfMask
+                selfAttentionMask: selfMask,
+                cache: cache,
+                layer: layer
             )
         }
-        return outputProjection(finalNorm(x))
+        return outputProjection(finalNorm(x[0..., -1, 0...]))
     }
+
+    func makeCache() -> CanaryDecoderCache { CanaryDecoderCache(layers: blocks.count) }
 }
 
 public final class CanaryEncoder: Module {
@@ -385,37 +407,55 @@ public final class CanaryModel: Module, STTGenerationModel {
     }
 
     public func generate(audio: MLXArray, generationParameters: STTGenerateParameters) -> STTOutput {
+        generate(audio: audio, generationParameters: generationParameters, targetLanguage: nil)
+    }
+
+    /// - Parameter targetLanguage: the language to write in; nil for the one spoken. (Not in mlx-audio-swift.)
+    public func generate(audio: MLXArray, generationParameters: STTGenerateParameters, targetLanguage: String?) -> STTOutput {
+        write(listen(to: audio), generationParameters: generationParameters, targetLanguage: targetLanguage)
+    }
+
+    /// Speech as the encoder hears it: most of the work, and the same for
+    /// every language it is then written in.
+    public struct Heard {
+        fileprivate let hidden: MLXArray
+        fileprivate let mask: MLXArray
+    }
+
+    public func listen(to audio: MLXArray) -> Heard {
+        let encoded = encode(mel: preprocessAudio(audio).asType(.float32))
+        return Heard(hidden: encoded.hidden, mask: encoded.mask)
+    }
+
+    public func write(_ heard: Heard, generationParameters: STTGenerateParameters, targetLanguage: String?) -> STTOutput {
         let start = CFAbsoluteTimeGetCurrent()
         let language = generationParameters.language ?? "en"
-        let mel = preprocessAudio(audio).asType(.float32)
-        let encoded = encode(mel: mel)
-
         let promptTokens = tokenizer?.buildPromptTokens(
             config: config,
             sourceLanguage: language,
-            targetLanguage: language
+            targetLanguage: targetLanguage ?? language
         ) ?? CanaryTokenizer.defaultPromptTokens(config: config)
         let eosTokenId = tokenizer?.eosTokenId(config: config) ?? config.endOfTextId
 
-        var tokens = promptTokens
-        var generated: [Int] = []
+        let cache = decoder.makeCache()
+        func next(after tokens: MLXArray) -> MLXArray {
+            let logits = decoder(tokens, encoderOutput: heard.hidden, encoderMask: heard.mask, cache: cache)
+            let token = generationParameters.temperature > 0
+                ? MLXRandom.categorical(logits / generationParameters.temperature)
+                : logits.argMax(axis: -1)
+            asyncEval(token)
+            return token
+        }
 
-        for _ in 0..<generationParameters.maxTokens {
-            let tokenIds = MLXArray(tokens.map(Int32.init)).reshaped(1, tokens.count).asType(.int32)
-            let logits = decoder(tokenIds, encoderOutput: encoded.hidden, encoderMask: encoded.mask)
-            let nextLogits = logits[0..., (logits.dim(1) - 1)..., 0...].squeezed(axis: 1)
-            eval(nextLogits)
-            let nextToken: Int
-            if generationParameters.temperature > 0 {
-                nextToken = MLXRandom.categorical(nextLogits / generationParameters.temperature).item(Int.self)
-            } else {
-                nextToken = nextLogits.argMax(axis: -1).item(Int.self)
-            }
-            if nextToken == eosTokenId {
-                break
-            }
-            tokens.append(nextToken)
-            generated.append(nextToken)
+        var generated: [Int] = []
+        var token = next(after: MLXArray(promptTokens.map(Int32.init)).reshaped(1, promptTokens.count))
+        while generated.count < generationParameters.maxTokens {
+            // The GPU is on the following token while this one is read.
+            let following = next(after: token.reshaped(1, 1))
+            let id = token.item(Int.self)
+            if id == eosTokenId { break }
+            generated.append(id)
+            token = following
         }
 
         let text = decode(tokens: generated).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -426,7 +466,7 @@ public final class CanaryModel: Module, STTGenerationModel {
             language: language,
             promptTokens: promptTokens.count,
             generationTokens: generated.count,
-            totalTokens: tokens.count,
+            totalTokens: promptTokens.count + generated.count,
             promptTps: Double(promptTokens.count) / max(totalTime, 0.001),
             generationTps: Double(generated.count) / max(totalTime, 0.001),
             totalTime: totalTime

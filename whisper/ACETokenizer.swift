@@ -49,33 +49,84 @@ struct ACETokenizer {
     init(vocabularyURL: URL, mergesURL: URL, specials: [String: Int32] = ACETokenizer.specialTokens,
          pattern: String = ACETokenizer.qwen3Pattern) throws {
         self.specials = specials
-        let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: vocabularyURL))
-        guard let table = raw as? [String: Int] else {
+        let data = try Data(contentsOf: vocabularyURL)
+        guard let table = Self.table(data)
+            ?? ((try? JSONSerialization.jsonObject(with: data)) as? [String: Int])?.mapValues(Int32.init) else {
             throw TokenizerError.badVocabulary
         }
-        vocabulary = table.mapValues(Int32.init)
+        vocabulary = table
         var reverse: [Int32: String] = [:]
-        for (text, id) in table { reverse[Int32(id)] = text }
+        reverse.reserveCapacity(table.count)
+        for (text, id) in table { reverse[id] = text }
         tokenText = reverse
-
-        // Merge order is priority: the earlier a pair appears, the sooner it
-        // is applied.
-        var order: [String: Int] = [:]
-        let lines = try String(contentsOf: mergesURL, encoding: .utf8).split(separator: "\n")
-        var rank = 0
-        for line in lines {
-            if line.hasPrefix("#version") { continue }
-            let pieces = line.split(separator: " ")
-            guard pieces.count == 2 else { continue }
-            order["\(pieces[0]) \(pieces[1])"] = rank
-            rank += 1
-        }
-        ranks = order
+        ranks = Self.ranks(try Data(contentsOf: mergesURL))
 
         expression = try NSRegularExpression(pattern: pattern)
 
         byteToCharacter = Self.byteMapping()
         characterToByte = Dictionary(uniqueKeysWithValues: byteToCharacter.map { ($1, $0) })
+    }
+
+    // Both files are read as bytes. They have 150,000 lines each, and through
+    // JSONSerialization and String every model that uses one, and every
+    // picture made, waited four times as long for it.
+
+    /// `{"text": id, …}`; nil for anything else, which is left to Foundation.
+    private static func table(_ data: Data) -> [String: Int32]? {
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> [String: Int32]? in
+            let bytes = raw.bindMemory(to: UInt8.self), count = bytes.count
+            var table: [String: Int32] = [:]
+            table.reserveCapacity(count / 18)
+            var at = 0
+            /// Past any space to the next byte, if it is `expected`.
+            func take(_ expected: Unicode.Scalar) -> Bool {
+                while at < count, [0x20, 0x0A, 0x0D, 0x09].contains(bytes[at]) { at += 1 }
+                guard at < count, bytes[at] == UInt8(ascii: expected) else { return false }
+                at += 1
+                return true
+            }
+            guard take("{") else { return nil }
+            repeat {
+                guard take("\"") else { return nil }
+                let start = at
+                var escaped = false
+                while at < count, bytes[at] != UInt8(ascii: "\"") {
+                    if bytes[at] == UInt8(ascii: "\\") { (escaped, at) = (true, at + 1) }
+                    at += 1
+                }
+                guard at < count else { return nil }
+                var text = String(decoding: UnsafeBufferPointer(rebasing: bytes[start ..< at]), as: UTF8.self)
+                if escaped {
+                    guard let plain = try? JSONDecoder().decode(String.self, from: Data("\"\(text)\"".utf8)) else { return nil }
+                    text = plain
+                }
+                at += 1
+                guard take(":") else { return nil }
+                while at < count, bytes[at] == 0x20 { at += 1 }
+                let digits = at
+                var id: Int32 = 0
+                while at < count, at - digits < 9, 0x30 ... 0x39 ~= bytes[at] {
+                    id = id * 10 + Int32(bytes[at] - 0x30)
+                    at += 1
+                }
+                guard at > digits else { return nil }
+                table[text] = id
+            } while take(",")
+            return take("}") ? table : nil
+        }
+    }
+
+    /// Each pair of a merges file, `first second` a line, by its place: the
+    /// earlier a pair appears, the sooner it is applied.
+    private static func ranks(_ data: Data) -> [String: Int] {
+        var ranks: [String: Int] = [:]
+        ranks.reserveCapacity(data.count / 11)
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            let pieces = line.split(separator: UInt8(ascii: " "))
+            guard pieces.count == 2, !line.starts(with: "#version".utf8) else { continue }
+            ranks[String(decoding: line, as: UTF8.self)] = ranks.count
+        }
+        return ranks
     }
 
     /// A literal special token inside a template is that token, not a dozen

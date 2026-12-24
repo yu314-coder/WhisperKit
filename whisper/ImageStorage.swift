@@ -70,12 +70,14 @@ extension ImageModel {
 
 /// Saved pictures, decoded small for grids and kept for a while.
 ///
-/// ImageIO makes the thumbnail straight from the file, without decoding the
-/// full picture first, and off the main thread.
+/// ImageIO makes the thumbnail straight from the file, off the main thread.
+/// A PNG is decoded whole for it, small or not.
 enum ImageThumbnails {
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 240
+        // A picture opened full size takes seven times a tile's memory.
+        cache.totalCostLimit = 128 << 20
         return cache
     }()
 
@@ -85,8 +87,10 @@ enum ImageThumbnails {
 
     static func load(_ url: URL, maxPixel: Int) async -> UIImage? {
         if let hit = cached(url, maxPixel: maxPixel) { return hit }
-        let image = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let work = Task.detached(priority: .userInitiated) { () -> UIImage? in
+            // Tiles flung past are let go of before their turn: all of them
+            // were decoded, and the ones on screen came last.
+            guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
@@ -95,8 +99,12 @@ enum ImageThumbnails {
             ]
             guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
             return UIImage(cgImage: thumbnail)
-        }.value
-        if let image { cache.setObject(image, forKey: key(url, maxPixel)) }
+        }
+        let image = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        if let image {
+            let bytes = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+            cache.setObject(image, forKey: key(url, maxPixel), cost: bytes)
+        }
         return image
     }
 

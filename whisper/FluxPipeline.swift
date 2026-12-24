@@ -36,6 +36,7 @@ struct FluxPipeline {
     static let steps = 4
     static let textLength = 512
     private static let textLayers = [9, 18, 27]
+    private static let lastReading = LastReading<MLXArray>()
 
     let directory: URL
     /// Where the prompt reader is: Z-Image's folder.
@@ -50,18 +51,20 @@ struct FluxPipeline {
                   progress: (SDPipeline.Stage) -> Void = { _ in }) throws -> CGImage {
         // The prompt.
         progress(.readingPrompt)
-        let context = try StageMemory.withoutCache { () throws -> MLXArray in
-            let tokenizer = try ACETokenizer(vocabularyURL: directory.appendingPathComponent(File.vocabulary),
-                                             mergesURL: directory.appendingPathComponent(File.merges))
-            let (ids, valid) = Self.tokens(for: prompt, tokenizer: tokenizer)
-            var encoder = ACEQwen3(weights: try SanaPipeline.load(ZImagePipeline.File.text, from: textDirectory),
-                                   config: .fluxText, prefix: "")
-            encoder.quantizationBits = 8
-            let states = try encoder.states(inputIDs: MLXArray(ids).reshaped(1, -1), valid: valid,
-                                            after: Self.textLayers, isCancelled: isCancelled)
-            let context = concatenated(states, axis: -1)[0].asType(.bfloat16)
-            eval(context)
-            return context
+        let context = try Self.lastReading.value(for: "\(textDirectory.path)\n\(prompt)") {
+            try StageMemory.withoutCache { () throws -> MLXArray in
+                let tokenizer = try ACETokenizer(vocabularyURL: directory.appendingPathComponent(File.vocabulary),
+                                                 mergesURL: directory.appendingPathComponent(File.merges))
+                let (ids, valid) = Self.tokens(for: prompt, tokenizer: tokenizer)
+                var encoder = ACEQwen3(weights: try SanaPipeline.load(ZImagePipeline.File.text, from: textDirectory),
+                                       config: .fluxText, prefix: "")
+                encoder.quantizationBits = 8
+                let states = try encoder.states(inputIDs: MLXArray(ids).reshaped(1, -1), valid: valid,
+                                                after: Self.textLayers, isCancelled: isCancelled)
+                let context = concatenated(states, axis: -1)[0].asType(.bfloat16)
+                eval(context)
+                return context
+            }
         }
 
         // Four steps.

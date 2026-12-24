@@ -3250,14 +3250,7 @@ struct ContentView: View {
 
     /// Transcribes a converted 16 kHz WAV with one of the other engines.
     func transcribeWithEngine(_ engine: SpeechEngine, at url: URL) async throws -> TranscriptionResult {
-        let file = try AVAudioFile(forReading: url)
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
-                                            frameCapacity: AVAudioFrameCount(file.length)) else {
-            throw NSError(domain: "Whisper", code: -2,
-                          userInfo: [NSLocalizedDescriptionKey: "The audio couldn't be read."])
-        }
-        try file.read(into: buffer)
-        let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+        let samples = try await AudioConverter.samples(of: url)
         await MainActor.run { statusMessage = "Transcribing with \(engine.displayName)…" }
         return try await SpeechRunner.shared.transcribe(
             engine, samples: samples, language: engine.modelLanguage(for: selectedLanguage),
@@ -3359,6 +3352,9 @@ struct ContentView: View {
             audioFilePath: savedRelativePath,
             waveform: waveform
         )
+        // Before its segments: SwiftData takes two and a half times as long
+        // to save them given the other way round.
+        modelContext.insert(record)
 
         if let originals, let translatedFrom {
             record.originalLanguageCode = translatedFrom
@@ -3383,7 +3379,6 @@ struct ContentView: View {
         }
         record.segments = segs
 
-        modelContext.insert(record)
         currentTranscript = record
         transcriptCount += 1
         if let relative = savedRelativePath {
@@ -3487,7 +3482,8 @@ struct ContentView: View {
             if let spoken = try? await whisper.detectLanguage(audioPath: workURL.path),
                exp(spoken.langProbs[spoken.language] ?? -.infinity) >= 0.5,
                !TranscriptTranslator.reads(spoken.language, as: wanted),
-               await TranscriptTranslator.canTranslate(from: spoken.language, to: selectedLanguage) {
+               SpeechEngine.canaryCanTranslate(from: spoken.language, to: selectedLanguage)
+                   ? true : await TranscriptTranslator.canTranslate(from: spoken.language, to: selectedLanguage) {
                 languageCode = spoken.language
                 translateFrom = spoken.language
             }
@@ -3549,7 +3545,7 @@ struct ContentView: View {
             heard = [try await transcribeWithEngine(engine, at: workURL)]
         } else if let whisper {
           heard = try await whisper.transcribe(
-            audioPath: workURL.path,
+            audioArray: AudioConverter.samples(of: workURL),
             decodeOptions: options,
             callback: { progress in
                 if usesGPU { GPUGate.waitUntilOpen() }
@@ -3620,16 +3616,45 @@ struct ContentView: View {
         if wanted != "auto", !heard.isEmpty,
            let source = translateFrom ?? (engine == .whisper ? nil
                : TranscriptTranslator.detect(heard.map(\.text).joined(separator: " "))),
-           !TranscriptTranslator.reads(source, as: wanted),
-           await TranscriptTranslator.canTranslate(from: source, to: wanted) {
+           !TranscriptTranslator.reads(source, as: wanted) {
             await MainActor.run { statusMessage = "Translating into \(Languages.englishName(wanted))…" }
             do {
-                let asSpoken = heard
-                heard = try await TranscriptTranslator.shared.translate(heard, from: source, to: wanted)
-                translatedFrom = source
-                spoken = asSpoken
+                if await TranscriptTranslator.canTranslate(from: source, to: wanted) {
+                    let asSpoken = heard
+                    heard = try await TranscriptTranslator.shared.translate(heard, from: source, to: wanted)
+                    translatedFrom = source
+                    spoken = asSpoken
+                } else if SpeechEngine.canaryCanTranslate(from: source, to: wanted) {
+                    // Canary listens to the recording again, and writes both.
+                    let both = try await SpeechRunner.shared.translate(
+                        AudioConverter.samples(of: workURL), from: source, to: wanted,
+                        progress: { done in
+                            Task { @MainActor in
+                                statusMessage = String(format: "Translating into %@: %.0f%%", Languages.englishName(wanted), done * 100)
+                            }
+                        },
+                        isCancelled: { GPUGate.waitUntilOpen(); return Task.isCancelled })
+                    if engine == .whisper { await SpeechRunner.shared.unload() }
+                    if !both.translated.text.isEmpty {
+                        heard = [both.translated]
+                        translatedFrom = source
+                        spoken = [both.spoken]
+                    }
+                }
             } catch {
+                if engine == .whisper { await SpeechRunner.shared.unload() }
                 translationProblem = "It couldn't be translated into \(Languages.englishName(wanted)), so the transcript is in \(Languages.englishName(source)). \(error.localizedDescription)"
+            }
+        }
+
+        // Still in another language, and nothing said so: say it.
+        if wanted != "auto", translatedFrom == nil, translationProblem == nil {
+            let text = heard.map(\.text).joined(separator: " ")
+            if TranscriptTranslator.isPlainlyNot(text, in: wanted), let source = TranscriptTranslator.detect(text) {
+                translationProblem = await TranscriptTranslator.problem(from: source, to: wanted)
+                if SpeechEngine.canaryTranslates(from: source, to: wanted), !SpeechEngine.canary.isDownloaded {
+                    translationProblem! += " The Canary model can: download it from the model list (\(SpeechEngine.canary.sizeLabel)), then transcribe this again."
+                }
             }
         }
 
@@ -3892,7 +3917,7 @@ private struct ResultSegmentList: View {
     }
 
     private func sort() {
-        segments = record.segments.sorted { $0.startTime < $1.startTime }
+        segments = record.orderedSegments
         active = index(at: player.currentTime)
     }
 }

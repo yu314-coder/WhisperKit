@@ -401,6 +401,10 @@ enum ModelImporter {
                 if let value = source.value {
                     for i in 0 ..< count * columns { buffer[i] = value(buffer[i]) }
                 }
+                // Off screen Metal refuses GPU work and MLX ends the app over
+                // it, and the conversion began again from nothing: wait here,
+                // and carry on when the app is back.
+                GPUGate.waitUntilOpen()
                 let floats = MLXArray(Array(buffer[0 ..< count * columns]), [count, columns])
                 if tensor.quantized, let packed = tensor.packed, let scales = tensor.scales, let biases = tensor.biases {
                     let (wq, s, b) = MLX.quantized(floats, groupSize: 64, bits: tensor.bits)

@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 import MLX
 import WhisperKit
@@ -163,6 +162,18 @@ enum SpeechEngine: String, CaseIterable, Identifiable {
         "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
     ]
 
+    /// Whether Canary translates speech in `source` into `target`: it was
+    /// trained to between English and each of its other languages.
+    static func canaryTranslates(from source: String, to target: String) -> Bool {
+        source != target && (source == "en" || target == "en")
+            && canaryLanguages.contains(source) && canaryLanguages.contains(target)
+    }
+
+    /// The same where Canary is on this device to do it.
+    static func canaryCanTranslate(from source: String, to target: String) -> Bool {
+        canaryTranslates(from: source, to: target) && canary.isDownloaded
+    }
+
     /// Nemotron's prompt for each language it was trained to write, by
     /// Whisper's codes; anything else is left to its own detection.
     private static let nemotronLocales: [String: String] = [
@@ -210,9 +221,11 @@ actor SpeechRunner {
     private var canary: CanaryModel?
     private var nemotron: NemotronASRModel?
 
-    /// Loads `engine`'s model, letting go of the other.
+    /// Loads `engine`'s model, letting go of the other. Not while Live is
+    /// recording: what it has heard would go too.
     func load(_ engine: SpeechEngine) async throws {
         guard self.engine != engine else { return }
+        guard live == nil else { throw LiveIsRecording() }
         unload()
         switch engine {
         case .whisper:
@@ -227,15 +240,20 @@ actor SpeechRunner {
         self.engine = engine
     }
 
+    /// Lets go of the models, unless Live is recording with one.
     func unload() {
+        guard live == nil else { return }
         speaker = nil
         voice = nil
         qwen = nil
         canary = nil
         nemotron = nil
-        live = nil
         engine = nil
         Memory.clearCache()
+    }
+
+    private struct LiveIsRecording: LocalizedError {
+        let errorDescription: String? = "The Live tab is recording. Stop it there, then try again."
     }
 
     /// One stretch of speech, in seconds from the start.
@@ -276,7 +294,7 @@ actor SpeechRunner {
             switch engine {
             case .qwen:
                 guard let qwen, !PauseChunker.isSilent(samples[piece]) else { break }
-                let output = qwen.generate(audio: audio, maxTokens: 32 + 20 * piece.count / rate,
+                let output = qwen.generate(audio: audio, maxTokens: Self.mostTokens(piece.count),
                                            chooseLanguage: { SpeechEngine.qwenChoice(picked: asked, likelihoods: $0) })
                 let text = Self.withoutLoops(output.text).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !text.isEmpty, let code = output.language.flatMap(SpeechEngine.qwenCode) {
@@ -286,7 +304,8 @@ actor SpeechRunner {
                 lines += Self.sentences(text, from: offset, to: Double(piece.upperBound) / Double(rate))
             case .canary:
                 guard let canary else { break }
-                let text = canary.generate(audio: audio, generationParameters: parameters).text
+                let capped = STTGenerateParameters(maxTokens: Self.mostTokens(piece.count), language: asked)
+                let text = canary.generate(audio: audio, generationParameters: capped).text
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 lines += Self.sentences(text, from: offset, to: Double(piece.upperBound) / Double(rate))
             case .nemotron:
@@ -301,6 +320,10 @@ actor SpeechRunner {
         }
         return Self.result(lines, language: language)
     }
+
+    /// More tokens than anyone says in that many 16 kHz samples: noise can
+    /// set a model repeating itself, and it would go on for minutes.
+    private static func mostTokens(_ samples: Int) -> Int { 32 + 20 * samples / 16_000 }
 
     /// Without a phrase said over and over, which is what Qwen makes of noise;
     /// nothing at all if that's nearly all of the text.
@@ -323,6 +346,49 @@ actor SpeechRunner {
             at += 1
         }
         return looped > all.count * 4 / 5 ? "" : String(kept)
+    }
+
+    // MARK: - Translating speech
+
+    /// A recording in `source` written in `target` and as spoken, line for
+    /// line: Canary, for the pairs iOS can't translate (Czech, Croatian…).
+    ///
+    /// It listens rather than reads, and to whole stretches between pauses:
+    /// given one of Live's lines at a time it lost the words at the cuts.
+    func translate(_ samples: [Float], from source: String, to target: String,
+                   progress: @escaping @Sendable (Double) -> Void = { _ in },
+                   isCancelled: @escaping @Sendable () -> Bool = { false })
+        async throws -> (translated: TranscriptionResult, spoken: TranscriptionResult) {
+        try await load(.canary)
+        let rate = 16_000
+        let pieces = PauseChunker.chunks(samples, sampleRate: rate, target: 10, maximum: 20)
+        var translated: [Line] = [], spoken: [Line] = []
+        for (index, piece) in pieces.enumerated() {
+            if isCancelled() { throw CancellationError() }
+            GPUGate.waitUntilOpen()
+            guard let canary, !PauseChunker.isSilent(samples[piece]) else { continue }
+            let heard = canary.listen(to: MLXArray(Array(samples[piece])))
+            let parameters = STTGenerateParameters(maxTokens: Self.mostTokens(piece.count), language: source)
+            let start = Double(piece.lowerBound) / Double(rate), end = Double(piece.upperBound) / Double(rate)
+            func write(in language: String) -> [Line] {
+                let text = canary.write(heard, generationParameters: parameters, targetLanguage: language).text
+                return Self.sentences(Self.withoutLoops(text).trimmingCharacters(in: .whitespacesAndNewlines), from: start, to: end)
+            }
+            var said = write(in: source), meant = write(in: target)
+            // Sentence beside sentence where they match up, the piece whole
+            // where they don't.
+            if said.count == meant.count {
+                for i in meant.indices { meant[i].start = said[i].start; meant[i].end = said[i].end }
+            } else {
+                let whole = { (lines: [Line], language: String) in [Line(start: start, end: end, text: Self.text(lines, language: language))] }
+                (said, meant) = (whole(said, source), whole(meant, target))
+            }
+            spoken += said
+            translated += meant
+            Memory.clearCache()
+            progress(Double(index + 1) / Double(pieces.count))
+        }
+        return (Self.result(translated, language: target, shortening: false), Self.result(spoken, language: source, shortening: false))
     }
 
     // MARK: - Speaking in the user's voice
@@ -380,6 +446,9 @@ actor SpeechRunner {
         live = Live(session: nemotron.makeStreamSession(language: language, chunkMs: 560), language: language)
     }
 
+    /// Ends a session whose microphone wouldn't start.
+    func dropLive() { live = nil }
+
     /// Feeds 16 kHz samples; returns the whole transcript so far.
     func feed(_ samples: [Float]) -> LiveText {
         guard var state = live, let nemotron, !samples.isEmpty else { return LiveText() }
@@ -411,6 +480,7 @@ actor SpeechRunner {
     /// Flushes the session and returns everything heard.
     func finishLive() -> TranscriptionResult {
         guard let state = live else { return Self.result([], language: "auto") }
+        GPUGate.waitUntilOpen()
         state.session.finish()
         let lines = state.finished + Self.lines(state.session.segments, offset: state.offset)
         live = nil
@@ -490,8 +560,8 @@ actor SpeechRunner {
 
     /// In WhisperKit's shape, so saving, subtitles and playback treat it as
     /// they treat Whisper's.
-    private static func result(_ lines: [Line], language: String) -> TranscriptionResult {
-        let lines = lines.flatMap { shortened($0) }
+    private static func result(_ lines: [Line], language: String, shortening: Bool = true) -> TranscriptionResult {
+        let lines = shortening ? lines.flatMap { shortened($0) } : lines
         let segments = lines.enumerated().map { index, line in
             TranscriptionSegment(id: index, start: Float(line.start), end: Float(line.end), text: line.text)
         }

@@ -305,18 +305,18 @@ struct MingVAEDecoder {
         x = resnet(x, "decoder.mid_block.resnets.0")
         x = midAttention(x, "decoder.mid_block.attentions.0")
         x = resnet(x, "decoder.mid_block.resnets.1")
-        eval(x)
+        evalOnScreen(x)
         for block in 0 ..< 4 {
             let name = "decoder.up_blocks.\(block)"
             for layer in 0 ..< 3 {
                 if isCancelled() { throw CancellationError() }
                 x = resnet(x, "\(name).resnets.\(layer)")
-                eval(x)
+                evalOnScreen(x)
             }
             if block < 3 {
                 x = repeated(repeated(x, count: 2, axis: 1), count: 2, axis: 2)
                 x = conv(x, "\(name).upsamplers.0.resample.1")
-                eval(x)
+                evalOnScreen(x)
             }
         }
         x = conv(silu(norm(x, "decoder.norm_out")), "decoder.conv_out").asType(.float32)
@@ -336,15 +336,7 @@ struct MingVAEDecoder {
         let rowBytes = width * channels * kernel * 2
         var y: MLXArray
         if kernel > 1, rowBytes * height > Self.unfoldBudget {
-            let rows = max(1, Self.unfoldBudget / rowBytes)
-            let padded = padded(x, widths: [[0, 0], [padding, padding], [padding, padding], [0, 0]])
-            var strips: [MLXArray] = []
-            for start in stride(from: 0, to: height, by: rows) {
-                let strip = conv2d(padded[0..., start ..< min(start + rows, height) + 2 * padding], weight)
-                eval(strip)
-                strips.append(strip)
-            }
-            y = concatenated(strips, axis: 1)
+            y = convolvedInStrips(x, weight, padding: padding, rows: max(1, Self.unfoldBudget / rowBytes))
         } else {
             y = conv2d(x, weight, padding: [padding, padding])
         }
@@ -353,7 +345,7 @@ struct MingVAEDecoder {
 
     private func resnet(_ x: MLXArray, _ name: String) -> MLXArray {
         var y = conv(silu(norm(x, "\(name).norm1")), "\(name).conv1")
-        eval(y)
+        evalOnScreen(y)
         y = conv(silu(norm(y, "\(name).norm2")), "\(name).conv2")
         let shortcut = weights["\(name).conv_shortcut.weight"] != nil ? conv(x, "\(name).conv_shortcut", padding: 0) : x
         return shortcut + y
@@ -372,7 +364,7 @@ struct MingVAEDecoder {
         for start in stride(from: 0, to: count, by: 2048) {
             let chunk = MLXFast.scaledDotProductAttention(queries: q[0..., 0..., start ..< min(start + 2048, count)],
                                                           keys: k, values: v, scale: pow(Float(channels), -0.5), mask: nil)
-            eval(chunk)
+            evalOnScreen(chunk)
             chunks.append(chunk)
         }
         let attended = concatenated(chunks, axis: 2)[0..., 0]
@@ -399,6 +391,7 @@ struct MingPipeline {
     }
 
     static let steps = 12
+    private static let lastReading = LastReading<(caption: MLXArray, direct: MLXArray)>()
     static let specials: [String: Int32] = ["<role>": 157_151, "</role>": 157_152, "<|role_end|>": 156_895,
                                             "<|endoftext|>": 156_892]
     static let pattern = "'(?i:[sdmt]|ll|ve|re)|[^\\r\\n\\p{L}\\p{N}]?+\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]++[\\r\\n]*|\\s*[\\r\\n]|\\s+(?!\\S)|\\s+"
@@ -447,7 +440,9 @@ struct MingPipeline {
                   isCancelled: () -> Bool = { false },
                   progress: (SDPipeline.Stage) -> Void = { _ in }) throws -> CGImage {
         progress(.readingPrompt)
-        let (caption, direct) = try condition(prompt, isCancelled: isCancelled)
+        let (caption, direct) = try Self.lastReading.value(for: "\(directory.path)\n\(prompt)") {
+            try condition(prompt, isCancelled: isCancelled)
+        }
         let latents = try denoise(caption: caption, direct: direct, width: width, height: height, seed: seed,
                                   noise: noise, isCancelled: isCancelled, progress: progress)
         if isCancelled() { throw CancellationError() }
@@ -474,10 +469,11 @@ struct MingPipeline {
         try StageMemory.withoutCache {
             let transformer = ZImageTransformer(weights: try SanaPipeline.load(files.transformer, from: directory))
             let rotary = ZImageTransformer.Rotary(rows: rows, columns: columns, captionLength: padded, captionTokens: count)
+            let refined = try transformer.refined(caption: caption, extra: direct, imageCount: rows * columns, rotary: rotary)
             for (index, step) in passes.enumerated() {
                 if isCancelled() { throw CancellationError() }
                 progress(.step(index + 1, of: passes.count))
-                let out = try transformer(latents, caption: caption, extra: direct, sigma: sigmas[step], rotary: rotary,
+                let out = try transformer(latents, prompt: refined, sigma: sigmas[step], rotary: rotary,
                                           isCancelled: isCancelled)
                 latents = latents - (sigmas[step + 1] - sigmas[step]) * out
                 eval(latents)

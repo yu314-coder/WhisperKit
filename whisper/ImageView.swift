@@ -661,8 +661,8 @@ struct StoredImageView: View {
             let side = thumbnail ? 400 : max(image.width, image.height)
             if let hit = ImageThumbnails.cached(image.fileURL, maxPixel: side) {
                 loaded = hit
-            } else {
-                loaded = await ImageThumbnails.load(image.fileURL, maxPixel: side)
+            } else if let picture = await ImageThumbnails.load(image.fileURL, maxPixel: side) {
+                loaded = picture
             }
         }
     }

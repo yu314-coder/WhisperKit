@@ -1,4 +1,5 @@
 import Foundation
+import WhisperKit
 import AVFoundation
 import Accelerate
 
@@ -168,6 +169,32 @@ struct PeakEnvelope {
 }
 
 extension AudioConverter {
+    /// A file's samples as the models read them: 16 kHz mono.
+    ///
+    /// A minute at a time into one array of the right size. An hour is 230 MB:
+    /// read whole and then copied it took twice that, and WhisperKit's own
+    /// loader, whose array grows as it goes, two and a half times.
+    static func samples(of url: URL) async throws -> [Float] {
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        // A WAV is taken as it comes, so it can be at another rate, or stereo.
+        guard format.sampleRate == 16_000, format.channelCount == 1, format.commonFormat == .pcmFormatFloat32 else {
+            return try AudioProcessor.loadAudioAsFloatArray(fromPath: url.path)
+        }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000 * 60) else {
+            throw NSError(domain: "Whisper", code: -2,
+                          userInfo: [NSLocalizedDescriptionKey: "The audio couldn't be read."])
+        }
+        var samples: [Float] = []
+        samples.reserveCapacity(Int(file.length))
+        while file.framePosition < file.length {
+            try file.read(into: buffer)
+            guard buffer.frameLength > 0, let channel = buffer.floatChannelData?[0] else { break }
+            samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+        }
+        return samples
+    }
+
     /// Reduces a PCM file to `bucketCount` peak amplitudes in a single pass.
     ///
     /// Peak rather than RMS: peak is what audio editors draw, and it keeps

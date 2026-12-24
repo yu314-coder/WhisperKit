@@ -65,7 +65,7 @@ struct QwenImageVAEDecoder {
         x = resnet(x, "decoder.mid_block.resnets.0")
         x = midAttention(x, "decoder.mid_block.attentions.0")
         x = resnet(x, "decoder.mid_block.resnets.1")
-        eval(x)
+        evalOnScreen(x)
         stage("mid", x)
         for block in 0 ..< 2 {
             x = try upBlock(x, block, isCancelled: isCancelled)
@@ -81,7 +81,7 @@ struct QwenImageVAEDecoder {
             for block in 2 ..< 5 { y = try upBlock(y, block, isCancelled: isCancelled) }
             y = conv(silu(norm(y, "decoder.norm_out")), "decoder.conv_out")
             y = y[0..., ((start - low) * 4) ..< ((end - low) * 4)].asType(.float32)
-            eval(y)
+            evalOnScreen(y)
             strips.append(y)
         }
         let picture = concatenated(strips, axis: 1)
@@ -98,14 +98,14 @@ struct QwenImageVAEDecoder {
         for layer in 0 ..< 3 {
             if isCancelled() { throw CancellationError() }
             y = resnet(y, "\(name).resnets.\(layer)")
-            eval(y)
+            evalOnScreen(y)
         }
         guard block < 4 else { return y }
         y = repeated(repeated(y, count: 2, axis: 1), count: 2, axis: 2)
         y = conv(y, "\(name).upsampler.resample.1")
-        eval(y)
+        evalOnScreen(y)
         y = y + duplicated(x, channels: y.dim(3), frames: block < 3 ? 2 : 1)
-        eval(y)
+        evalOnScreen(y)
         return y
     }
 
@@ -124,15 +124,7 @@ struct QwenImageVAEDecoder {
         let rowBytes = width * channels * kernel * 2
         var y: MLXArray
         if kernel > 1, rowBytes * height > Self.unfoldBudget {
-            let rows = max(1, Self.unfoldBudget / rowBytes)
-            let padded = padded(x, widths: [[0, 0], [padding, padding], [padding, padding], [0, 0]])
-            var strips: [MLXArray] = []
-            for start in stride(from: 0, to: height, by: rows) {
-                let strip = conv2d(padded[0..., start ..< min(start + rows, height) + 2 * padding], weight)
-                eval(strip)
-                strips.append(strip)
-            }
-            y = concatenated(strips, axis: 1)
+            y = convolvedInStrips(x, weight, padding: padding, rows: max(1, Self.unfoldBudget / rowBytes))
         } else {
             y = conv2d(x, weight, padding: [padding, padding])
         }
@@ -141,7 +133,7 @@ struct QwenImageVAEDecoder {
 
     private func resnet(_ x: MLXArray, _ name: String) -> MLXArray {
         var y = conv(silu(norm(x, "\(name).norm1")), "\(name).conv1")
-        eval(y)
+        evalOnScreen(y)
         y = conv(silu(norm(y, "\(name).norm2")), "\(name).conv2")
         let shortcut = weights["\(name).conv_shortcut.weight"] != nil ? conv(x, "\(name).conv_shortcut", padding: 0) : x
         return shortcut + y
@@ -182,7 +174,7 @@ struct QwenImageVAEDecoder {
         for start in stride(from: 0, to: count, by: 2048) {
             let chunk = scaledDotProductAttention(queries: q[0..., 0..., start ..< min(start + 2048, count)], keys: k,
                                                   values: v, scale: pow(Float(channels), -0.5), mask: nil)
-            eval(chunk)
+            evalOnScreen(chunk)
             chunks.append(chunk)
         }
         let attended = concatenated(chunks, axis: 2)[0..., 0]

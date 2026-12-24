@@ -8,10 +8,8 @@ struct TranscriptLibraryView: View {
     private var transcripts: [SavedTranscript]
 
     @State private var searchText: String = ""
-    /// Applied on a short delay. Filtering scans every transcript's full body
-    /// text, so running it on each keystroke made typing stutter on a large
-    /// library.
-    @State private var debouncedSearch: String = ""
+    /// What the search found; nil when nothing is being searched for.
+    @State private var found: Set<PersistentIdentifier>?
     private var pending: PendingAudio { PendingAudio.shared }
     /// Waiting audio, less whatever is being recorded or transcribed now.
     private var waiting: [PendingAudio.Item] {
@@ -27,14 +25,32 @@ struct TranscriptLibraryView: View {
     }()
 
     var filtered: [SavedTranscript] {
-        let trimmed = debouncedSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return transcripts }
-        // Searched in place: lowercasing made a copy of every transcript's
-        // whole text for each search.
-        func has(_ text: String) -> Bool { text.range(of: trimmed, options: .caseInsensitive) != nil }
-        return transcripts.filter {
-            has($0.title) || has($0.fullText) || ($0.languageCode.map(has) ?? false)
+        guard let found else { return transcripts }
+        return transcripts.filter { found.contains($0.persistentModelID) }
+    }
+
+    /// Reads every transcript's whole text (half a second for 300 long ones),
+    /// so off the main thread, and once per search rather than per redraw.
+    private func search() async {
+        let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else {
+            found = nil
+            return
         }
+        let container = modelContext.container
+        let matches = await Task.detached(priority: .userInitiated) {
+            func has(_ text: String) -> Bool { text.range(of: term, options: .caseInsensitive) != nil }
+            var all = FetchDescriptor<SavedTranscript>()
+            all.propertiesToFetch = [\.title, \.fullText, \.languageCode]
+            let context = ModelContext(container)
+            let transcripts = (try? context.fetch(all)) ?? []
+            return Set(transcripts.filter {
+                has($0.title) || has($0.fullText) || ($0.languageCode.map(has) ?? false)
+            }.map(\.persistentModelID))
+        }.value
+        // Something else may have been typed meanwhile.
+        guard term == searchText.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        found = matches
     }
 
     var body: some View {
@@ -53,8 +69,9 @@ struct TranscriptLibraryView: View {
             .task(id: searchText) {
                 try? await Task.sleep(for: .milliseconds(200))
                 guard !Task.isCancelled else { return }
-                debouncedSearch = searchText
+                await search()
             }
+            .onChange(of: transcripts.count) { Task { await search() } }
             .onAppear { pending.refresh() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -209,8 +226,8 @@ struct TranscriptLibraryView: View {
     }
 
     private func delete(at offsets: IndexSet) {
-        for index in offsets {
-            let t = filtered[index]
+        let shown = filtered
+        for t in offsets.map({ shown[$0] }) {
             t.removeKeptFiles()
             modelContext.delete(t)
         }

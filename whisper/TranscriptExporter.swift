@@ -56,7 +56,7 @@ enum TranscriptExporter {
     }
 
     private static func exportTXT(_ t: SavedTranscript, _ includeSpeakers: Bool = true) -> String {
-        let sorted = t.segments.sorted { $0.startTime < $1.startTime }
+        let sorted = t.orderedSegments
         if sorted.isEmpty { return t.isTranslation ? t.text(for: .current) : t.fullText }
         return sorted.map { seg in
             if includeSpeakers, let speaker = seg.speaker, !speaker.isEmpty {
@@ -78,7 +78,7 @@ enum TranscriptExporter {
         if let model = t.modelName { out += "**Model:** \(model)  \n" }
         out += "\n---\n\n"
 
-        let sorted = t.segments.sorted { $0.startTime < $1.startTime }
+        let sorted = t.orderedSegments
         for seg in sorted {
             let stamp = "`[\(formatTimestamp(seg.startTime))]`"
             if includeSpeakers, let speaker = seg.speaker, !speaker.isEmpty {
@@ -91,7 +91,7 @@ enum TranscriptExporter {
     }
 
     private static func exportSRT(_ t: SavedTranscript, _ includeSpeakers: Bool = true) -> String {
-        let sorted = t.segments.sorted { $0.startTime < $1.startTime }
+        let sorted = t.orderedSegments
         var out = ""
         for (idx, seg) in sorted.enumerated() {
             out += "\(idx + 1)\n"
@@ -106,7 +106,7 @@ enum TranscriptExporter {
     }
 
     private static func exportVTT(_ t: SavedTranscript, _ includeSpeakers: Bool = true) -> String {
-        let sorted = t.segments.sorted { $0.startTime < $1.startTime }
+        let sorted = t.orderedSegments
         var out = "WEBVTT\n\n"
         for seg in sorted {
             out += "\(vttTime(seg.startTime)) --> \(vttTime(seg.endTime))\n"
@@ -149,8 +149,7 @@ enum TranscriptExporter {
             model: t.modelName,
             text: t.fullText,
             spokenText: t.originalFullText,
-            segments: t.segments
-                .sorted { $0.startTime < $1.startTime }
+            segments: t.orderedSegments
                 .map { Seg(start: $0.startTime, end: $0.endTime, text: $0.text, original: $0.originalText,
                            speaker: includeSpeakers ? $0.speaker : nil) }
         )
