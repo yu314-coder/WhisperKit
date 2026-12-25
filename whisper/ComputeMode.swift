@@ -88,19 +88,34 @@ enum ComputeMode: String, CaseIterable, Identifiable {
 /// The Mel model runs on the GPU in both modes and has nothing to compile.
 enum NeuralEngineWarmup {
     @MainActor private static var running: Set<String> = []
-    private static let attemptsKey = "neuralEngineWarmupAttempts"
+    /// Not "neuralEngineWarmupAttempts", which up to 1.3.4 (4) also counted
+    /// the user leaving the app: after two of those Automatic stayed on the
+    /// GPU for good, rebuilding its graph (over 1 GB written) every launch.
+    private static let attemptsKey = "neuralEngineWarmupCutShort"
 
     /// Claims `key` for a compile, or says why not: one is already running,
-    /// or two have been cut short (the app closed, or iOS ended it for
-    /// memory), in which case Automatic stays on the GPU for this model.
+    /// or iOS has ended the app on screen during two of them (memory), in
+    /// which case Automatic stays on the GPU for this model.
     @MainActor static func claim(_ key: String) -> Bool {
         var attempts = UserDefaults.standard.dictionary(forKey: attemptsKey) as? [String: Int] ?? [:]
         guard !running.contains(key), attempts[key, default: 0] < 2 else { return false }
-        attempts[key, default: 0] += 1
+        if countsRunning { attempts[key, default: 0] += 1 }
         UserDefaults.standard.set(attempts, forKey: attemptsKey)
         running.insert(key)
         return true
     }
+
+    /// The app leaving the screen or coming back. What ends it off screen —
+    /// the user, an update, iOS making room — says nothing about whether the
+    /// compile fits, so an attempt only counts while the app is on screen.
+    @MainActor static func setOnScreen(_ onScreen: Bool) {
+        guard onScreen != countsRunning, !running.isEmpty else { return countsRunning = onScreen }
+        countsRunning = onScreen
+        var attempts = UserDefaults.standard.dictionary(forKey: attemptsKey) as? [String: Int] ?? [:]
+        for key in running { attempts[key] = max(0, attempts[key, default: 0] + (onScreen ? 1 : -1)) }
+        UserDefaults.standard.set(attempts, forKey: attemptsKey)
+    }
+    @MainActor private static var countsRunning = true
 
     @MainActor static func release(_ key: String, succeeded: Bool) {
         running.remove(key)

@@ -11,13 +11,59 @@ enum StoredModels {
     /// whether theirs is on the device.
     static let changed = Notification.Name("StoredModels.changed")
 
-    /// Set by the Transcribe tab while it reads a model's files.
-    @MainActor static var transcriptionLoading = false
+    /// The transcription models being loaded or compiled, by the name shown
+    /// here. Counted: a load that was cancelled can overlap the next one.
+    @MainActor private static var reading: [String: Int] = [:]
+    @MainActor static func startReading(_ name: String) { reading[name, default: 0] += 1 }
+    @MainActor static func stopReading(_ name: String) {
+        let left = (reading[name] ?? 0) - 1
+        reading[name] = left > 0 ? left : nil
+    }
 
-    /// Whether something is running that may be reading or writing the files.
-    @MainActor static var inUse: Bool {
-        transcriptionLoading || WeightFetcher.isFetching || BackgroundWork.shared.isWorking
-            || ScreenAwake.isHeld || PendingAudio.shared.active != nil || VoiceStudio.shared.phase != .idle
+    /// What is reading or writing this model's files, to tell the user, or
+    /// nil if it can go. Only work that uses the model counts: a
+    /// transcription model loads at every launch, and that is no reason to
+    /// keep a picture model.
+    @MainActor static func blocker(_ item: Item) -> String? {
+        if case .speech = item.group {
+            if reading[item.name] != nil { return "\(item.name) is being loaded. Try again when it's ready." }
+            // Deleting one of these unloads whichever of them is in memory.
+            if case .speech = item.removal,
+               let other = reading.keys.first(where: { name in SpeechEngine.allCases.contains { $0 != .whisper && $0.displayName == name } }) {
+                return "\(other) is being loaded. Try again when it's ready."
+            }
+        }
+        switch item.removal {
+        case .folder(let url), .speech(let url): return blocker(item.group, folder: url)
+        case .picture: return blocker(.pictures, folder: pictureFolder)
+        case .song: return blocker(.music, folder: musicFolder)
+        case .imported: return blocker(.yours, folder: YourModels.folder)
+        }
+    }
+
+    @MainActor static func blocker(_ group: Group, folder: URL? = nil) -> String? {
+        if let folder = folder ?? (group == .pictures ? pictureFolder : group == .music ? musicFolder : nil),
+           WeightFetcher.isFetching(in: folder) {
+            return "A model is still downloading there. Wait for it to finish, or stop it, then delete."
+        }
+        let work = BackgroundWork.shared
+        switch group {
+        case .speech:
+            if ScreenAwake.holds(.live) { return "Live is listening. Stop it, then delete the model." }
+            if work.isUsing(.speech) || PendingAudio.shared.active != nil {
+                return "A recording is being transcribed. Wait for it to finish, or stop it, then delete the model."
+            }
+            if VoiceStudio.shared.phase != .idle { return "Speak in my voice is busy. Wait for it to finish, then delete the model." }
+        case .pictures, .music, .yours:
+            if group != .music, work.isUsing(.pictures) || ScreenAwake.holds(.picture) {
+                return "A picture is being made. Wait for it to finish, or stop it, then delete the model."
+            }
+            if group != .pictures, work.isUsing(.music) || ScreenAwake.holds(.song) {
+                return "A song is being made. Wait for it to finish, or stop it, then delete the model."
+            }
+            if ScreenAwake.holds(.modelImport) { return "One of your models is being converted. Wait for it to finish, then delete." }
+        }
+        return nil
     }
 
     enum Group: String, CaseIterable, Sendable {
@@ -303,7 +349,7 @@ struct StorageView: View {
     @State private var free: Int64?
     @State private var deleting: StoredModels.Item?
     @State private var deletingAll: StoredModels.Group?
-    @State private var busy = false
+    @State private var blocked: String?
     private let offersGeneration = GenerationAvailability.shared.offersGeneration
 
     private var total: Int64 {
@@ -335,7 +381,7 @@ struct StorageView: View {
                 get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 if let item = deleting {
                     Button("Delete \(ImageModel.formatBytes(item.bytes))", role: .destructive) {
-                        whenFree { await StoredModels.delete(item) }
+                        delete(unless: StoredModels.blocker(item)) { await StoredModels.delete(item) }
                     }
                 }
             } message: {
@@ -345,16 +391,17 @@ struct StorageView: View {
                 get: { deletingAll != nil }, set: { if !$0 { deletingAll = nil } }), titleVisibility: .visible) {
                 if let group = deletingAll {
                     Button("Delete \(ImageModel.formatBytes(models?.totals[group] ?? 0))", role: .destructive) {
-                        whenFree { StoredModels.deleteAll(group) }
+                        delete(unless: StoredModels.blocker(group)) { StoredModels.deleteAll(group) }
                     }
                 }
             } message: {
                 Text(deletingAll == .music ? "The songs you made stay." : "The pictures you made stay.")
             }
-            .alert("Something is still running", isPresented: $busy) {
+            .alert("Can't delete it yet", isPresented: Binding(
+                get: { blocked != nil }, set: { if !$0 { blocked = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("Wait for it to finish, or stop it, then delete the model.")
+                Text(blocked ?? "")
             }
         }
     }
@@ -451,9 +498,9 @@ struct StorageView: View {
     }
 
     /// Asked when the button is pressed: work may have started meanwhile.
-    private func whenFree(_ delete: @escaping @MainActor () async -> Void) {
-        guard !StoredModels.inUse else {
-            busy = true
+    private func delete(unless blocker: String?, _ delete: @escaping @MainActor () async -> Void) {
+        if let blocker {
+            blocked = blocker
             return
         }
         Task {

@@ -31,17 +31,19 @@ final class BackgroundWork {
         fileprivate var subtitle: String
         fileprivate var fraction = 0.0
         fileprivate let wantsGPU: Bool
+        fileprivate let models: StoredModels.Group?
         fileprivate var task: AnyObject?
         fileprivate var legacy = UIBackgroundTaskIdentifier.invalid
         fileprivate var done = false
         /// Runs if iOS ends the work before it finishes: stop cleanly.
         var onExpire: (() -> Void)?
 
-        fileprivate init(id: String, title: String, subtitle: String, wantsGPU: Bool) {
+        fileprivate init(id: String, title: String, subtitle: String, wantsGPU: Bool, models: StoredModels.Group?) {
             self.id = id
             self.title = title
             self.subtitle = subtitle
             self.wantsGPU = wantsGPU
+            self.models = models
         }
 
         /// How far along, 0...1, and optionally what it is doing now.
@@ -56,8 +58,8 @@ final class BackgroundWork {
 
     private var jobs: [String: Job] = [:]
 
-    /// Whether anything the user started is still running.
-    var isWorking: Bool { !jobs.isEmpty }
+    /// Whether work that runs one of these models is under way.
+    func isUsing(_ models: StoredModels.Group) -> Bool { jobs.values.contains { $0.models == models } }
 
     private init() {}
 
@@ -80,9 +82,9 @@ final class BackgroundWork {
 
     /// Starts a piece of work. `usesGPU` asks for background GPU time, which
     /// music generation and GPU transcription need.
-    func begin(title: String, subtitle: String, usesGPU: Bool = false) -> Job {
+    func begin(title: String, subtitle: String, usesGPU: Bool = false, models: StoredModels.Group? = nil) -> Job {
         askForNotificationsOnce()
-        let job = Job(id: "\(Self.prefix).\(UUID().uuidString)", title: title, subtitle: subtitle, wantsGPU: usesGPU)
+        let job = Job(id: "\(Self.prefix).\(UUID().uuidString)", title: title, subtitle: subtitle, wantsGPU: usesGPU, models: models)
         jobs[job.id] = job
         if #available(iOS 26.0, *), submit(job) { return job }
         job.legacy = UIApplication.shared.beginBackgroundTask(withName: title) { [weak self, weak job] in
@@ -252,7 +254,7 @@ enum ScreenAwake {
     enum Reason { case song, picture, modelImport, live }
 
     private static var reasons: Set<Reason> = []
-    static var isHeld: Bool { !reasons.isEmpty }
+    static func holds(_ reason: Reason) -> Bool { reasons.contains(reason) }
 
     static func set(_ reason: Reason, _ running: Bool) {
         let before = reasons.isEmpty

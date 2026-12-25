@@ -140,7 +140,7 @@ final class ImageEngine {
         phase = .generating(stage: "Starting", progress: 0)
         ModelMemory.makeRoomForGeneration()
         let job = BackgroundWork.shared.begin(title: "Making a picture", subtitle: Self.shortened(prompt),
-                                              usesGPU: model.usesGPU || enhance)
+                                              usesGPU: model.usesGPU || enhance, models: .pictures)
         job.onExpire = { [weak self] in
             guard let self, self.runID == id else { return }
             // A download carries on in the background session after the app

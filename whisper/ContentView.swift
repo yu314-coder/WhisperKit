@@ -403,7 +403,6 @@ struct ContentView: View {
             isModelLoaded = false
             releasedForGeneration = true
         }
-        .onChange(of: isPreparingModel, initial: true) { _, loading in StoredModels.transcriptionLoading = loading }
         .onReceive(NotificationCenter.default.publisher(for: StoredModels.changed)) { _ in forgetDeletedModels() }
         .onAppear {
             // Fires again whenever a sheet is dismissed, so everything here
@@ -513,7 +512,9 @@ struct ContentView: View {
                 #endif
                 await backfillWaveformsIfNeeded()
             }
-            monitor.initializeGPUMonitoring()
+            #if DEBUG
+            monitor.initializeGPUMonitoring()   // only names the GPU in the debug file
+            #endif
             monitor.onSample = {
                 if isProcessing && scenePhase == .background {
                     updateLiveActivity()
@@ -2095,6 +2096,7 @@ struct ContentView: View {
     }
     
     func handleScenePhaseChange(oldPhase: ScenePhase, newPhase: ScenePhase) {
+        if newPhase != .inactive { NeuralEngineWarmup.setOnScreen(newPhase == .active) }
         switch newPhase {
         case .background:
             // Only a death on screen is the memory kill the in-flight flag
@@ -2241,13 +2243,18 @@ struct ContentView: View {
     /// fails trying to move a file the cancelled one had already cleaned up.
     /// That is the "couldn't be moved to whisper-large-v3" error. So a repeat
     /// request for the model already being prepared is a no-op.
-    func prepareModel(_ model: WhisperModel, force: Bool = false) {
+    ///
+    /// `atLaunch`, nobody has asked for it yet, so it gives way to the screen:
+    /// a GPU load writes over 1 GB in about 2 s, and at the priority of a tap
+    /// it froze the app for as long on an iPad Air. Once something waits for
+    /// the model, the task takes on that priority.
+    func prepareModel(_ model: WhisperModel, force: Bool = false, atLaunch: Bool = false) {
         if !force, isPreparingModel, preparingVariant == model { return }
         modelPrepTask?.cancel()
         isModelLoaded = false
         whisperKit = nil
         preparingVariant = model
-        modelPrepTask = Task { await performModelPreparation(model) }
+        modelPrepTask = Task(priority: atLaunch ? .utility : nil) { await performModelPreparation(model) }
     }
 
     /// Switches to one of the other engines: lets go of Whisper, downloads
@@ -2272,6 +2279,8 @@ struct ContentView: View {
                 refreshEngines()
                 downloadProgress = nil
                 statusMessage = "Loading \(engine.displayName)…"
+                StoredModels.startReading(engine.displayName)
+                defer { StoredModels.stopReading(engine.displayName) }
                 try await SpeechRunner.shared.load(engine)
                 try Task.checkCancellation()
                 isModelLoaded = true
@@ -2531,6 +2540,8 @@ struct ContentView: View {
             // be complete takes this path: one that a finished download or a
             // load through the checking path has confirmed.
             let loadStart = Date()
+            StoredModels.startReading("Whisper \(model.displayName)")
+            defer { StoredModels.stopReading("Whisper \(model.displayName)") }
             let folder = findModelDirectory(for: model).flatMap { isVerified(model) && Self.hasWeights($0) ? $0 : nil }
             let options = mode.computeOptions(for: model)
             let (kit, fromFolder) = try await withModelLoadTimeout(seconds: needsPrewarm ? 420 : 180) {
@@ -2602,11 +2613,15 @@ struct ContentView: View {
         guard let folder = findModelDirectory(for: model), isVerified(model), Self.hasWeights(folder) else { return }
         let key = prewarmKey(model, on: .neuralEngine)
         guard NeuralEngineWarmup.claim(key) else { return }
-        Task {
+        Task(priority: .utility) {
             // Let a first transcription get going before the compiler
             // competes with it for the CPU.
             try? await Task.sleep(for: .seconds(5))
             var succeeded = false
+            // Deleted in Storage meanwhile: Core ML crashes on missing weights.
+            guard Self.hasWeights(folder) else { return NeuralEngineWarmup.release(key, succeeded: false) }
+            StoredModels.startReading("Whisper \(model.displayName)")
+            defer { StoredModels.stopReading("Whisper \(model.displayName)") }
             do {
                 try await NeuralEngineWarmup.compile(folder: folder)
                 markPrewarmed(model, on: .neuralEngine)
@@ -2953,7 +2968,7 @@ struct ContentView: View {
             showError(loadTerminatedNotice(for: selectedModel))
             return
         }
-        prepareModel(selectedModel)
+        prepareModel(selectedModel, atLaunch: true)
     }
 
     private func loadTerminatedNotice(for model: WhisperModel) -> String {
@@ -3100,7 +3115,7 @@ struct ContentView: View {
             // time; where the device has none, decoding pauses until return.
             if transcriptionJob == nil {
                 transcriptionJob = BackgroundWork.shared.begin(
-                    title: "Transcribing", subtitle: sourceURL.lastPathComponent, usesGPU: loadedComputeMode == .gpu)
+                    title: "Transcribing", subtitle: sourceURL.lastPathComponent, usesGPU: loadedComputeMode == .gpu, models: .speech)
             }
             streamingTranscript = ""
             resetResult()

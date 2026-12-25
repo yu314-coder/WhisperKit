@@ -86,17 +86,24 @@ enum WeightFetcher {
         try await fetch([Batch(files: files, directory: directory, expected: expected)], progress: progress, note: note)
     }
 
-    private static var running = 0
-    /// Whether any model is downloading or being unpacked.
-    static var isFetching: Bool { running > 0 }
+    private static var running: [UUID: [URL]] = [:]
+    /// Whether a model is downloading or being unpacked in `folder`, in a
+    /// folder inside it, or in one that holds it.
+    static func isFetching(in folder: URL) -> Bool {
+        let own = folder.standardizedFileURL.pathComponents
+        return running.values.joined().contains { url in
+            zip(url.standardizedFileURL.pathComponents, own).allSatisfy { $0 == $1 }
+        }
+    }
 
     /// Several folders' files as one download: all of them are in flight at
     /// once and the progress covers them together.
     static func fetch(_ batches: [Batch], progress: @escaping (Progress) -> Void,
                       note: @escaping (String?) -> Void) async throws {
-        running += 1
+        let id = UUID()
+        running[id] = batches.map(\.directory)
         defer {
-            running -= 1
+            running[id] = nil
             note(nil)
         }
         for batch in batches {
