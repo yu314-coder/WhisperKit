@@ -86,11 +86,19 @@ enum WeightFetcher {
         try await fetch([Batch(files: files, directory: directory, expected: expected)], progress: progress, note: note)
     }
 
+    private static var running = 0
+    /// Whether any model is downloading or being unpacked.
+    static var isFetching: Bool { running > 0 }
+
     /// Several folders' files as one download: all of them are in flight at
     /// once and the progress covers them together.
     static func fetch(_ batches: [Batch], progress: @escaping (Progress) -> Void,
                       note: @escaping (String?) -> Void) async throws {
-        defer { note(nil) }
+        running += 1
+        defer {
+            running -= 1
+            note(nil)
+        }
         for batch in batches {
             try FileManager.default.createDirectory(at: batch.directory, withIntermediateDirectories: true)
             if let expected = batch.expected { removeUnused(in: batch.directory, keeping: expected) }

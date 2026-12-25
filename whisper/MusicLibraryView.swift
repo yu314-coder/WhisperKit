@@ -224,7 +224,7 @@ struct MusicClipDetail: View {
                     section("Lyrics") {
                         // Every clip saved since lyrics were kept records
                         // the arrangement setting; older ones have neither.
-                        Text(clip.fullerArrangement == nil
+                        Text(clip.fullerArrangement == nil && clip.modelName != MusicModel.aceMusicFlash.displayName
                              ? "Not recorded for songs made before this version."
                              : "Instrumental")
                             .font(Studio.text(14))
@@ -239,6 +239,7 @@ struct MusicClipDetail: View {
                             detailRow("Fuller arrangement", fuller ? "On" : "Off")
                         }
                         detailRow("Made", clip.createdAt.formatted(date: .abbreviated, time: .shortened))
+                        if clip.modelName == MusicModel.aceMusicFlash.displayName { AceMusicLink() }
                     }
                 }
                 actions

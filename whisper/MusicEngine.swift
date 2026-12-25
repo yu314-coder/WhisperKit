@@ -24,7 +24,10 @@ final class MusicEngine {
     }
 
     private(set) var phase: Phase = .idle {
-        didSet { reportProgressToSystem() }
+        didSet {
+            reportProgressToSystem()
+            if case .generating = phase { ScreenAwake.set(.song, true) } else { ScreenAwake.set(.song, false) }
+        }
     }
     private(set) var lastResult: URL?
     private(set) var lastDuration: Double = 0
@@ -159,7 +162,7 @@ final class MusicEngine {
 
     private func fetchWeightsIfNeeded(for model: MusicModel) async throws {
         try await WeightFetcher.fetch(model.weightFiles, into: model.weightsDirectory,
-                                      expected: MusicModel.expectedTopLevelNames,
+                                      expected: model.expectedTopLevelNames,
                                       progress: { [weak self] update in
             self?.phase = .downloading(file: update.file, completed: update.completed, total: update.total,
                                        fraction: update.fraction, received: update.received,
@@ -184,8 +187,12 @@ final class MusicEngine {
         #else
         phase = .generating(stage: "Starting")
         MusicRunMarker.begin()
-        try await runACEStep(prompt: prompt, lyrics: lyrics, language: language,
-                             seconds: seconds, model: model, expandsPrompt: expandsPrompt, directory: directory)
+        if model == .aceMusicFlash {
+            try await runFlash(prompt: prompt, lyrics: lyrics, language: language, seconds: seconds, model: model)
+        } else {
+            try await runACEStep(prompt: prompt, lyrics: lyrics, language: language,
+                                 seconds: seconds, model: model, expandsPrompt: expandsPrompt, directory: directory)
+        }
         #endif
     }
 }
@@ -257,13 +264,64 @@ extension MusicEngine {
             flag.cancel()
         }
 
+        finish(destination, started: started, model: model, prompt: prompt, seconds: seconds,
+               lyrics: lyrics, language: language, fullerArrangement: expandsPrompt)
+    }
+
+    /// ACE Music V1 Flash. As with ACE-Step, off the main actor and with a
+    /// new seed each time.
+    func runFlash(prompt: String, lyrics: String, language: String, seconds: Double, model: MusicModel) async throws {
+        let generator = FlashGenerator(directory: model.weightsDirectory)
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("acemusic-\(Int(Date().timeIntervalSince1970)).wav")
+        let seed = UInt64.random(in: 0 ... UInt64(UInt32.max))
+        let started = Date()
+        phase = .generating(stage: "Starting", progress: 0.01)
+        let flag = CancellationFlag()
+        let made = try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) { [weak self] in
+                try generator.generate(caption: prompt, lyrics: lyrics, language: language,
+                                       seconds: seconds, seed: seed, to: destination,
+                                       known: PromptMetadata(parsing: prompt),
+                                       isCancelled: { GPUGate.waitUntilOpen(); return flag.isCancelled }) { stage in
+                    GPUGate.waitUntilOpen()
+                    let label: String
+                    let progress: Double
+                    switch stage {
+                    case .planning:
+                        (label, progress) = ("Planning the song", 0.02)
+                    case .writing(let done, let of):
+                        (label, progress) = ("Writing the song", 0.05 + 0.38 * Double(done) / Double(max(of, 1)))
+                    case .reading:
+                        (label, progress) = (lyrics.isEmpty ? "Setting the style" : "Reading the lyrics", 0.44)
+                    case .step(let step, let of):
+                        (label, progress) = ("Rendering, step \(step) of \(of)", 0.46 + 0.29 * Double(step) / Double(max(of, 1)))
+                    case .decoding(let fraction):
+                        (label, progress) = ("Making the audio", 0.75 + 0.25 * fraction)
+                    }
+                    Task { @MainActor [weak self] in
+                        guard let self, !flag.isCancelled else { return }
+                        self.phase = .generating(stage: label, progress: progress)
+                    }
+                }
+            }.value
+        } onCancel: {
+            flag.cancel()
+        }
+        // It ends songs where they end, a little before the length asked for.
+        finish(destination, started: started, model: model, prompt: prompt, seconds: made,
+               lyrics: lyrics, language: language, fullerArrangement: nil)
+    }
+
+    private func finish(_ destination: URL, started: Date, model: MusicModel, prompt: String, seconds: Double,
+                        lyrics: String, language: String, fullerArrangement: Bool?) {
         lastResult = destination
         lastDuration = seconds
         lastPrompt = prompt
         lastLyrics = lyrics
         elapsedMilliseconds = Int(Date().timeIntervalSince(started) * 1000)
         save(destination, model: model, prompt: prompt, seconds: seconds,
-             lyrics: lyrics, language: language, fullerArrangement: expandsPrompt)
+             lyrics: lyrics, language: language, fullerArrangement: fullerArrangement)
         phase = .idle
     }
 

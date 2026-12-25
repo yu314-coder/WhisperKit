@@ -109,6 +109,7 @@ struct ImageView: View {
             #endif
         }
         .onDisappear { memory.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: StoredModels.changed)) { _ in refreshStorage() }
         .onChange(of: engine.isBusy) { _, busy in
             if !busy {
                 memory.stop()
@@ -764,11 +765,13 @@ struct ImageModelPicker: View {
             .navigationTitle("Image Model")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { StorageButton() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }
             }
             .task { await refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: StoredModels.changed)) { _ in Task { await refresh() } }
             .confirmationDialog(deleting.map { "Delete \($0.displayName)?" } ?? "", isPresented: Binding(
                 get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 if let model = deleting {

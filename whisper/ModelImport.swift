@@ -58,7 +58,9 @@ final class YourModels {
     /// GGUF files not (yet) converted, by file name.
     private(set) var pending: [String: Status] = [:]
 
-    private var converting: String?
+    private var converting: String? {
+        didSet { ScreenAwake.set(.modelImport, converting != nil) }
+    }
     private var scanning = false
 
     // MARK: Selection

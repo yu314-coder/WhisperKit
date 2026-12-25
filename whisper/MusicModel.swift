@@ -1,8 +1,9 @@
 import Foundation
 
-/// The Music tab's models: ACE-Step 1.5, in the versions that run here.
+/// The Music tab's models: ACE-Step 1.5, in the versions that run here, and
+/// ACE Music V1 Flash, its makers' newer one.
 ///
-/// Every version shares the text encoder, condition encoder, planner, hints
+/// Every ACE-Step version shares the text encoder, condition encoder, planner, hints
 /// and audio decoder, and all of them share one folder, so moving between
 /// versions downloads only what differs: the diffusion transformer, and for
 /// XL the few condition-encoder tensors it retrained.
@@ -12,6 +13,7 @@ enum MusicModel: String, CaseIterable, Identifiable {
     case aceStep15       = "ace-step-1.5-2b"
     case aceStep15XL     = "ace-step-1.5-xl-4b"
     case aceStep15XLFull = "ace-step-1.5-xl-4b-f16"
+    case aceMusicFlash   = "ace-music-v1-flash"
 
     var id: String { rawValue }
 
@@ -20,13 +22,18 @@ enum MusicModel: String, CaseIterable, Identifiable {
         case .aceStep15:       return "ACE-Step 1.5"
         case .aceStep15XL:     return "ACE-Step 1.5 XL"
         case .aceStep15XLFull: return "ACE-Step 1.5 XL Full"
+        case .aceMusicFlash:   return "ACE Music V1 Flash"
         }
     }
+
+    /// ACE Music's licence asks for its name, linked, wherever music is made
+    /// or played with it.
+    static let aceMusicLink = URL(string: "https://acemusic.ai")!
 
     /// The diffusion transformer's size, as published.
     var parameterLabel: String {
         switch self {
-        case .aceStep15:                     return "2B"
+        case .aceStep15, .aceMusicFlash:     return "2B"
         case .aceStep15XL, .aceStep15XLFull: return "4B"
         }
     }
@@ -36,6 +43,7 @@ enum MusicModel: String, CaseIterable, Identifiable {
         case .aceStep15:       return "Recommended · runs on the Neural Engine"
         case .aceStep15XL:     return "Richer sound · 4.7 GB, held in memory"
         case .aceStep15XLFull: return "Full precision · 8.1 GB, best with 12 GB or more"
+        case .aceMusicFlash:   return "Newest · smallest download, needs the least memory"
         }
     }
 
@@ -43,7 +51,7 @@ enum MusicModel: String, CaseIterable, Identifiable {
     var engineLabel: String {
         switch self {
         case .aceStep15:                     return "NEURAL ENGINE"
-        case .aceStep15XL, .aceStep15XLFull: return "GPU"
+        case .aceStep15XL, .aceStep15XLFull, .aceMusicFlash: return "GPU"
         }
     }
 
@@ -53,7 +61,7 @@ enum MusicModel: String, CaseIterable, Identifiable {
     var memoryWarning: String? {
         let gigabytes = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
         switch self {
-        case .aceStep15:
+        case .aceStep15, .aceMusicFlash:
             return nil
         case .aceStep15XL:
             guard gigabytes < 7 else { return nil }
@@ -68,9 +76,15 @@ enum MusicModel: String, CaseIterable, Identifiable {
 
     // MARK: - Generator settings
 
-    /// Points the generator at this version's files.
+    /// Whether "Fuller arrangement" does anything: Flash always writes the
+    /// description out in full before it writes the song.
+    var offersFullerArrangement: Bool { self != .aceMusicFlash }
+
+    /// Points ACE-Step's generator at this version's files.
     func configure(_ generator: inout ACEGenerator) {
         switch self {
+        case .aceMusicFlash:
+            break
         case .aceStep15:
             generator.transformerEngine = .neuralEngine
         case .aceStep15XL, .aceStep15XLFull:
@@ -98,10 +112,12 @@ enum MusicModel: String, CaseIterable, Identifiable {
 
     // MARK: - Weights
 
-    /// All versions share one folder, so shared files are fetched once.
+    /// ACE-Step's versions share one folder, so shared files are fetched
+    /// once.
     var weightsDirectory: URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return documents.appendingPathComponent("MusicModels/ace-step", isDirectory: true)
+        let folder = self == .aceMusicFlash ? "ace-music" : "ace-step"
+        return documents.appendingPathComponent("MusicModels/\(folder)", isDirectory: true)
     }
 
     /// The files every version reads: from release acestep-v2, and the
@@ -125,6 +141,7 @@ enum MusicModel: String, CaseIterable, Identifiable {
         case .aceStep15:       return Self.shared + Self.neuralEngineFiles
         case .aceStep15XL:     return Self.shared + Self.xlInt8Files
         case .aceStep15XLFull: return Self.shared + Self.xlFiles
+        case .aceMusicFlash:   return Self.flashFiles
         }
     }
 
@@ -166,6 +183,18 @@ enum MusicModel: String, CaseIterable, Identifiable {
         ("ace_xl_cond_f16.safetensors", 8_672_128),
     ] as [(String, Int64)]).map { WeightFile(path: $0.0, bytes: $0.1, release: "acestep-v4") }
 
+    /// With the licence's text and notice, which must go where the weights go.
+    static let flashFiles: [WeightFile] = ([
+        (FlashGenerator.File.writer, 1_105_260_288),
+        (FlashGenerator.File.readers, 848_253_056),
+        (FlashGenerator.File.renderer, 1_579_621_080),
+        (FlashGenerator.File.decoder, 362_175_236),
+        (FlashGenerator.File.vocabulary, 5_730_581),
+        (FlashGenerator.File.merges, 3_353_259),
+        ("flash_LICENSE.txt", 14_145),
+        ("flash_NOTICE.txt", 434),
+    ] as [(String, Int64)]).map { WeightFile(path: $0.0, bytes: $0.1, release: "acemusic-v1") }
+
     var downloadBytes: Int64 { weightFiles.reduce(0) { $0 + $1.bytes } }
 
     var sizeLabel: String {
@@ -173,10 +202,10 @@ enum MusicModel: String, CaseIterable, Identifiable {
         return String(format: "%.1f GB", gigabytes)
     }
 
-    /// Top-level names under `weightsDirectory` that any version uses; the
-    /// rest are left over from earlier builds.
-    static var expectedTopLevelNames: Set<String> {
-        WeightFile.topLevelNames(allCases.flatMap(\.weightFiles))
+    /// Top-level names under `weightsDirectory` that any version keeping its
+    /// files there uses; the rest are left over from earlier builds.
+    var expectedTopLevelNames: Set<String> {
+        WeightFile.topLevelNames(Self.allCases.filter { $0.weightsDirectory == weightsDirectory }.flatMap(\.weightFiles))
     }
 
     /// Stable Audio 3, which earlier builds offered, left 1.7 to 3.7 GB here.

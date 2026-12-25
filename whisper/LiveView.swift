@@ -84,6 +84,11 @@ struct LiveView: View {
             downloaded = engine.isDownloaded
             canaryHere = SpeechEngine.canary.isDownloaded
         }
+        .onReceive(NotificationCenter.default.publisher(for: StoredModels.changed)) { _ in
+            downloaded = engine.isDownloaded
+            canaryHere = SpeechEngine.canary.isDownloaded
+            VoiceStudio.shared.refreshModel()
+        }
     }
 
     private var showsSpeak: Bool { speaks && availability.offersGeneration }
@@ -456,6 +461,7 @@ struct LiveView: View {
                     }
                     transcriber = live
                     startedAt = Date()
+                    ScreenAwake.set(.live, true)   // off screen the text waits, though the recording doesn't
                 } catch {
                     message = "Couldn't start: \(error.localizedDescription)"
                 }
@@ -648,6 +654,7 @@ struct LiveView: View {
                 save(url: url, result: result, text: full, envelope: envelope, convert: convert, spoken: asSpoken, modelName: byOther)
             }
             finishing = false
+            ScreenAwake.set(.live, false)
         }
     }
 

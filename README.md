@@ -12,6 +12,7 @@ On-device speech transcription and music generation for iPhone and iPad. Nothing
 - **Two more models, on the GPU with MLX** — [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) (1.6 GB), the most accurate here for Chinese and Japanese, and [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2) (1.1 GB) for English and 24 other European languages.
 - **Library** — every transcript is saved with its audio and waveform, searchable by title, text or language; tap a line to play from it; speaker labels per segment.
 - **Export** as TXT, SRT, VTT, Markdown or JSON.
+- **Storage** — in the library and every model menu: what each downloaded model and each of your files takes, with a delete button for each.
 
 ## Live
 
@@ -22,8 +23,9 @@ On-device speech transcription and music generation for iPhone and iPad. Nothing
 
 - **Describe the music** — style, mood, instruments, voice; say a length ("90 seconds", "2:30"), a tempo or a key and it is used.
 - **Lyrics in either box** — type them in the lyrics box or right in the description (`lyric is "…"`, `歌词是「…」`, lines after a blank line). On devices with Apple Intelligence, Apple's on-device language model finds them (`LyricsFinder.swift`), and every line it returns must appear in the prompt letter for letter. Section tags are added for the model; the sung language follows the lyrics' script.
-- **Fuller arrangement** (on by default) — the planner writes a full arrangement after your words, which stay first and unchanged.
+- **Fuller arrangement** (ACE-Step, on by default) — the planner writes a full arrangement after your words, which stay first and unchanged.
 - **Three versions** — ACE-Step 1.5 (2B, on the Neural Engine, ~9 GB download), XL (4B at int8, ~11 GB) and XL Full (4B at float16, ~15 GB). Weights come from this repository's [releases](https://github.com/yu314-coder/WhisperKit/releases).
+- **ACE Music V1 Flash** — the makers' newer model, made with [ACE Music](https://acemusic.ai): 2B, on the GPU, ~4 GB download. It plans the song, writes it as music tokens and renders it in one pass (`FlashPipeline.swift`).
 - **History** — every song keeps its prompt, lyrics and settings; open one to play, share or use its prompt again.
 
 ## In the background
@@ -62,6 +64,7 @@ Swift Package Manager resolves WhisperKit and mlx-swift on first build. mlx-swif
 | `whisper/ACEPipeline.swift` | ACE-Step pipeline: planner → text and lyric encoders → transformer → VAE |
 | `whisper/ACEPlanner.swift` | The 5 Hz language-model planner (song layout, captions) |
 | `whisper/ACENeuralTransformer.swift` | The 2B transformer as Core ML programs on the Neural Engine |
+| `whisper/FlashPipeline.swift` | ACE Music V1 Flash pipeline: writer → text readers → renderer → decoder |
 | `whisper/MusicRequest.swift` | Sorts a prompt into description and lyrics |
 | `whisper/LyricsFinder.swift` | On-device lyric detection with Foundation Models |
 | `whisper/MediaLink.swift`, `LinkImportSheet.swift` | Transcribe a link |
@@ -69,6 +72,7 @@ Swift Package Manager resolves WhisperKit and mlx-swift on first build. mlx-swif
 | `whisper/HelpView.swift` | The "?" pages |
 | `whisper/SavedTranscript.swift`, `SavedMusic.swift` | SwiftData models |
 | `whisper/AudioConverter.swift` | Normalizes any input to 16 kHz mono PCM WAV |
+| `whisper/StorageView.swift` | Storage screen — models and files, sizes, deleting |
 | `whisper/TranscriptLibraryView.swift`, `TranscriptDetailView.swift` | Transcript library, playback, speakers, export |
 | `TranscriptionWidget/` | Live Activity and Dynamic Island |
 
@@ -78,7 +82,7 @@ All input is converted to 16 kHz mono 16-bit PCM WAV before transcription. Beyon
 
 ## License
 
-MIT — see [LICENSE](LICENSE). WhisperKit, ACE-Step 1.5 and [mlx-audio-swift](https://github.com/Blaizzy/mlx-audio-swift), which `SpeechModels/` is based on, are MIT-licensed too. Each downloaded model keeps its own licence, shown in the app's help.
+MIT — see [LICENSE](LICENSE). WhisperKit, ACE-Step 1.5 and [mlx-audio-swift](https://github.com/Blaizzy/mlx-audio-swift), which `SpeechModels/` is based on, are MIT-licensed too. ACE Music v1 Flash is licensed under the [ACE Music v1 Flash Community License Agreement](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE), Copyright © 2026 TimeDomain, Inc. All Rights Reserved; its code, which `Flash*.swift` is ported from, is Apache 2.0. Each downloaded model keeps its own licence, shown in the app's help.
 
 ## Author
 

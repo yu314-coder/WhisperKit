@@ -56,6 +56,9 @@ final class BackgroundWork {
 
     private var jobs: [String: Job] = [:]
 
+    /// Whether anything the user started is still running.
+    var isWorking: Bool { !jobs.isEmpty }
+
     private init() {}
 
     /// Call once at launch: follows the app on and off screen for `GPUGate`.
@@ -237,5 +240,23 @@ enum GPUGate {
         condition.lock()
         while !onScreen && !backgroundGPU { condition.wait() }
         condition.unlock()
+    }
+}
+
+/// Keeps the screen from locking by itself while something that would stop
+/// for it is running. Locking the phone by hand still works.
+///
+/// Not for downloads: those carry on in the background session.
+@MainActor
+enum ScreenAwake {
+    enum Reason { case song, picture, modelImport, live }
+
+    private static var reasons: Set<Reason> = []
+    static var isHeld: Bool { !reasons.isEmpty }
+
+    static func set(_ reason: Reason, _ running: Bool) {
+        let before = reasons.isEmpty
+        if running { reasons.insert(reason) } else { reasons.remove(reason) }
+        if reasons.isEmpty != before { UIApplication.shared.isIdleTimerDisabled = !reasons.isEmpty }
     }
 }

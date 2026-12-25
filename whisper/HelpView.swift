@@ -26,6 +26,11 @@ struct HelpView: View {
                                     .foregroundColor(Studio.ink.opacity(0.75))
                                     .lineSpacing(2)
                                     .fixedSize(horizontal: false, vertical: true)
+                                if let link = section.link {
+                                    Link(destination: link.url) { Text(link.name).underline() }
+                                        .font(Studio.text(14, weight: .medium))
+                                        .foregroundColor(Studio.accent)
+                                }
                             }
                         }
                     }
@@ -71,6 +76,7 @@ struct HelpView: View {
         let icon: String
         let title: String
         let body: String
+        var link: (name: String, url: URL)?
     }
 
     private var sections: [Section] {
@@ -101,6 +107,8 @@ struct HelpView: View {
                         body: "Transcriptions and downloads keep going when you switch to another app, and iOS shows their progress. You get a notification when a transcription is done. (Before iOS 26, work pauses soon after you leave and continues when you come back.)"),
                 Section(icon: "books.vertical", title: "Library",
                         body: "Every transcript is kept in the library, where you can search them. Open one to read it, rename it, or export it as text, subtitles (SRT, VTT), Markdown or JSON."),
+                Section(icon: "internaldrive", title: "Storage",
+                        body: "In the library or the model menu, tap Storage to see how much space each downloaded model and each of your files takes, and to delete what you don't need. Deleting a recording there keeps its transcript."),
                 Section(icon: "waveform.badge.magnifyingglass", title: "Speech analysis",
                         body: "Under a finished transcript, or at the top of one in the library, Speech analysis shows how it was said: the pace and how it changed, the pauses, the voice's pitch and intonation, its loudness against the background noise, a spectrogram, who spoke for how long, hesitations, and the words used most. Tap the spectrogram or a pause to listen from there. It's all measured on this device."),
                 Section(icon: "lock.fill", title: "Private",
@@ -115,7 +123,7 @@ struct HelpView: View {
                 Section(icon: "globe", title: "Language",
                         body: "The globe button sets the language to write in. Speak another and each sentence is translated into it as you finish it, on this device; the words still being said show fainter until then. iOS can't translate Czech, Slovak, Hungarian, Romanian, Bulgarian, Croatian or Estonian: those stay as spoken until you tap Stop, and then the Canary model (1.1 GB, downloaded once) can translate them into English, roughly. The switch above the transcript shows both languages, line by line, or either alone. Auto-detect writes what you say as you say it, and follows a switch from one language to another. Choose Chinese (Traditional) for traditional characters."),
                 Section(icon: "rectangle.on.rectangle", title: "Leaving the app",
-                        body: "The recording carries on if you switch apps; the words catch up when you come back."),
+                        body: "The screen stays on while Live is recording. The recording carries on if you switch apps or lock the phone; the words catch up when you come back."),
                 Section(icon: "doc.text", title: "Licence",
                         body: "Nemotron 3.5 ASR: NVIDIA, OpenMDW 1.1; converted to MLX by mlx-community. Its licence text downloads with it."),
             ] + (GenerationAvailability.shared.offersGeneration ? [
@@ -138,17 +146,20 @@ struct HelpView: View {
                 Section(icon: "music.mic", title: "2. Add lyrics, or don't",
                         body: "Type the words in the Lyrics box, or right in the description (lyric is \"…\" works). Put a blank line between verses; a verse you repeat is sung as the chorus. No lyrics makes an instrumental. The sung language follows the lyrics, or pick one."),
                 Section(icon: "sparkles", title: "Fuller arrangement",
-                        body: "On by default: adds bass, drums, pads and a build after your words, so a short prompt still sounds full. Turn it off to use your words alone."),
+                        body: "For the ACE-Step models, on by default: adds bass, drums, pads and a build after your words, so a short prompt still sounds full. Turn it off to use your words alone."),
                 Section(icon: "wand.and.stars", title: "3. Generate",
                         body: "The first time, the model downloads (several GB). The first song at a new length also prepares the Neural Engine, which takes longer; after that it's quicker."),
                 Section(icon: "rectangle.on.rectangle", title: "Leave the app while it works",
-                        body: "Music keeps being made when you switch apps, on iPhones and iPads that let apps use the graphics chip in the background; iOS shows the progress and you get a notification when it's ready. On other devices it pauses while you're away and carries on when you come back."),
+                        body: "Music keeps being made when you switch apps, on iPhones and iPads that let apps use the graphics chip in the background; iOS shows the progress and you get a notification when it's ready. On other devices it pauses while you're away and carries on when you come back. With the app open, the screen stays on until the song is done."),
                 Section(icon: "square.stack.3d.up", title: "Models",
-                        body: "Tap the model name at the top. ACE-Step 1.5 runs on the Neural Engine and is the fastest. XL sounds richer and needs more memory. XL Full is the largest; on devices with less memory it is slower."),
+                        body: "Tap the model name at the top. ACE-Step 1.5 runs on the Neural Engine and is the fastest. XL sounds richer and needs more memory. XL Full is the largest; on devices with less memory it is slower. ACE Music V1 Flash is by the same makers and newer: the smallest download, the least memory, and it keeps closely to your description. It runs on the GPU, and always writes your words out into a full description first, so Fuller arrangement isn't shown for it."),
                 Section(icon: "square.and.arrow.down", title: "Your own model",
                         body: "Have a GGUF of ACE-Step 1.5 XL, such as a fine-tune? In the Files app, put the .gguf in On My iPhone (or iPad) › Whisperkit › Your Models. Open the model menu and it's converted, once, which takes a few minutes with the app open; then it's listed under Your Models. It runs with XL's own lyric and text readers, so XL downloads first. Once it's listed, the .gguf can be deleted to save space. You're responsible for having the right to use it, under its licence."),
                 Section(icon: "clock.arrow.circlepath", title: "History",
                         body: "Every song is kept with its prompt and lyrics. Tap one to play it, read everything, share it, or use its prompt again."),
+                Section(icon: "checkmark.shield", title: "Licences, and what you may not make",
+                        body: "ACE-Step 1.5: MIT. ACE Music V1 Flash: the ACE Music v1 Flash Community License Agreement, Copyright © 2026 TimeDomain, Inc. All Rights Reserved; its text downloads with it. It was changed to run here (converted and made smaller). By using Flash you agree not to use it or its songs to break the law or infringe others' rights; to imitate a real singer or artist without their consent, or pass a song off as theirs; to sexually exploit or harm minors; to promote terrorism, violent extremism, violence or hatred, or to harass, threaten or defame; to deceive people about elections or public health; to misuse personal data; or for weapons or military purposes; nor to help anyone else do so.",
+                        link: ("ACE Music", MusicModel.aceMusicLink)),
                 Section(icon: "lock.fill", title: "Private",
                         body: "Music is made entirely on this device. Nothing you type leaves it."),
             ]

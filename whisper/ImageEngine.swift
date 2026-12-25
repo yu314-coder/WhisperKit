@@ -65,7 +65,10 @@ final class ImageEngine {
     }
 
     private(set) var phase: Phase = .idle {
-        didSet { reportProgressToSystem() }
+        didSet {
+            reportProgressToSystem()
+            if case .generating = phase { ScreenAwake.set(.picture, true) } else { ScreenAwake.set(.picture, false) }
+        }
     }
     /// The picture just made, until the next run starts.
     private(set) var lastImage: SavedImage?

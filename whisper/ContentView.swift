@@ -403,6 +403,8 @@ struct ContentView: View {
             isModelLoaded = false
             releasedForGeneration = true
         }
+        .onChange(of: isPreparingModel, initial: true) { _, loading in StoredModels.transcriptionLoading = loading }
+        .onReceive(NotificationCenter.default.publisher(for: StoredModels.changed)) { _ in forgetDeletedModels() }
         .onAppear {
             // Fires again whenever a sheet is dismissed, so everything here
             // must be safe to repeat.
@@ -1511,6 +1513,7 @@ struct ContentView: View {
             .navigationTitle("Transcription Model")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { StorageButton() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { showModelPicker = false }
                         .foregroundColor(Self.paperAccent)
@@ -2778,6 +2781,20 @@ struct ContentView: View {
             return size > 0 || (name == "MelSpectrogram"
                 && FileManager.default.fileExists(atPath: compiled.appendingPathComponent("coremldata.bin").path))
         }
+    }
+
+    /// After the Storage screen deleted a model: lets go of it if it was
+    /// the one in use.
+    private func forgetDeletedModels() {
+        refreshEngines()
+        for model in WhisperModel.allCases {
+            let present = findModelDirectory(for: model) != nil
+            downloadStatus[model] = present
+            if !present { setVerified(model, false) }
+        }
+        guard !engineDownloaded, !isProcessing, !isRecording, !isPreparingModel else { return }
+        whisperKit = nil
+        isModelLoaded = false
     }
 
     func deleteModel(_ model: WhisperModel) {

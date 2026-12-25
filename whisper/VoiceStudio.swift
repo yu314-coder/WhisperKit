@@ -70,6 +70,8 @@ final class VoiceStudio {
         }
     }
 
+    func refreshModel() { downloaded = VoiceModel.isDownloaded }
+
     func deleteModel() {
         guard phase == .idle else { return }
         Task { await SpeechRunner.shared.unload() }

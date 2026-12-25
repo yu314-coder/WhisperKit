@@ -148,6 +148,7 @@ struct MusicView: View {
         }
         .onChange(of: selectedModel) { _, _ in refreshModelOnDevice() }
         .onAppear { refreshModelOnDevice() }
+        .onReceive(NotificationCenter.default.publisher(for: StoredModels.changed)) { _ in refreshModelOnDevice() }
         // Once typing pauses, ask which words are lyrics.
         .task(id: prompt) { await findLyrics(in: prompt, afterPause: true) }
         // Decoding the whole song for its outline: off the main thread.
@@ -325,6 +326,11 @@ struct MusicView: View {
                 }
             }
 
+            if selectedModel.offersFullerArrangement { fullerArrangementToggle }
+        }
+    }
+
+    private var fullerArrangementToggle: some View {
             Toggle(isOn: $expandsPrompt) {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles")
@@ -341,7 +347,6 @@ struct MusicView: View {
                 }
             }
             .tint(Studio.accent)
-        }
     }
 
     private func pill(_ text: String) -> some View {
@@ -739,7 +744,7 @@ struct MusicView: View {
             VStack(alignment: .leading, spacing: 10) {
                 noteRow(icon: "checkmark.circle",
                         tint: Studio.ok,
-                        text: "\(selectedModel.displayName) runs on this device. Weights are \(selectedModel.sizeLabel), downloaded once; versions share most of them.")
+                        text: "\(selectedModel.displayName) runs on this device. Weights are \(selectedModel.sizeLabel), downloaded once\(selectedModel == .aceMusicFlash ? "" : "; versions share most of them").")
                 // Kept after a run, so the peak it reached is still readable.
                 if !engine.isBusy && memory.peakMB > 0 {
                     MusicMemoryGauge(monitor: memory)
@@ -853,6 +858,26 @@ struct MusicView: View {
             .padding(16)
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
+            if selectedModel == .aceMusicFlash || clips.contains(where: { $0.modelName == MusicModel.aceMusicFlash.displayName }) {
+                AceMusicLink(alone: selectedModel == .aceMusicFlash)
+                    .padding(.top, -6)
+                    .padding(.bottom, 10)
+            }
+        }
+    }
+}
+
+/// ACE Music's name and address, which its licence asks to be in plain sight
+/// wherever its songs are made or played.
+struct AceMusicLink: View {
+    /// Everything on the screen is its work, so it needn't say which.
+    var alone = true
+
+    var body: some View {
+        Link(destination: MusicModel.aceMusicLink) {
+            Text("\(alone ? "" : "\(MusicModel.aceMusicFlash.displayName) songs: ")Made with \(Text("ACE Music").underline())")
+                .font(Studio.text(12))
+                .foregroundColor(Studio.ink)
         }
     }
 }
@@ -883,6 +908,7 @@ struct MusicModelPicker: View {
             .navigationTitle("Music Model")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { StorageButton() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                 }

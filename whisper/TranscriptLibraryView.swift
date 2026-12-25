@@ -77,6 +77,7 @@ struct TranscriptLibraryView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Done") { dismiss() }
                 }
+                ToolbarItem(placement: .topBarTrailing) { StorageButton() }
             }
         }
     }
