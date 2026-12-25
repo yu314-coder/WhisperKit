@@ -148,15 +148,17 @@ struct ImageView: View {
 
     // MARK: - Top bar
 
-    private var topBar: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "photo.artframe")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(Studio.accent)
+    private func topBarTitle(word: Bool = true, badge: Bool = true) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "photo.artframe")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(Studio.accent)
+            if word {
                 Text("image")
                     .font(Studio.mono(13, weight: .semibold))
                     .foregroundColor(Studio.ink)
+            }
+            if badge {
                 Text("BETA")
                     .font(Studio.mono(9, weight: .bold))
                     .tracking(1)
@@ -166,25 +168,39 @@ struct ImageView: View {
                     .background(Capsule().fill(Studio.accent.opacity(0.12)))
                     .accessibilityLabel("Beta")
             }
-            Spacer()
-            Button { showModelPicker = true } label: {
-                HStack(spacing: 5) {
-                    Circle().fill(neededBytes == 0 ? Studio.ok : Studio.mute.opacity(0.5)).frame(width: 6, height: 6)
-                    Text(YourModels.shared.image(for: selectedModel)?.name ?? selectedModel.displayName)
-                        .font(Studio.mono(11))
-                        .foregroundColor(Studio.ink.opacity(0.82))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(Studio.mute)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .overlay(Capsule().strokeBorder(Studio.rule, lineWidth: 0.5))
+        }
+    }
+
+    private var modelButton: some View {
+        Button { showModelPicker = true } label: {
+            HStack(spacing: 5) {
+                Circle().fill(neededBytes == 0 ? Studio.ok : Studio.mute.opacity(0.5)).frame(width: 6, height: 6)
+                Text(YourModels.shared.image(for: selectedModel)?.name ?? selectedModel.displayName)
+                    .font(Studio.mono(11))
+                    .foregroundColor(Studio.ink.opacity(0.82))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(Studio.mute)
             }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(engine.isBusy)
-            .accessibilityLabel("Model, \(YourModels.shared.image(for: selectedModel)?.name ?? selectedModel.displayName)")
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .overlay(Capsule().strokeBorder(Studio.rule, lineWidth: 0.5))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(engine.isBusy)
+        .accessibilityLabel("Model, \(YourModels.shared.image(for: selectedModel)?.name ?? selectedModel.displayName)")
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 0) {
+            // A long model name takes the room of the badge, which the tab
+            // shows too, and then of the word.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) { topBarTitle(); Spacer(minLength: 8); modelButton.fixedSize() }
+                HStack(spacing: 0) { topBarTitle(badge: false); Spacer(minLength: 8); modelButton.fixedSize() }
+                HStack(spacing: 0) { topBarTitle(word: false, badge: false); Spacer(minLength: 8); modelButton }
+            }
 
             Button { showLibrary = true } label: {
                 Image(systemName: "photo.stack")
@@ -196,6 +212,9 @@ struct ImageView: View {
             .buttonStyle(PressableButtonStyle())
             .padding(.leading, 8)
             .accessibilityLabel("Library")
+
+            StorageIconButton()
+                .padding(.leading, 6)
 
             HelpButton(topic: .image)
                 .padding(.leading, 6)

@@ -153,6 +153,9 @@ struct LiveView: View {
             .padding(.leading, 8)
             .accessibilityLabel("Library")
 
+            StorageIconButton()
+                .padding(.leading, 6)
+
             HelpButton(topic: .live)
                 .padding(.leading, 6)
         }
@@ -167,6 +170,7 @@ struct LiveView: View {
                 Text(languageName(language))
                     .font(Studio.mono(11))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .foregroundColor(Studio.ink.opacity(0.82))
             .padding(.horizontal, 10)

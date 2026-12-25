@@ -574,3 +574,21 @@ struct StorageButton: View {
             .sheet(isPresented: $shown) { StorageView().presentationSizing(.page) }
     }
 }
+
+/// Opens the Storage screen from a tab's top bar.
+struct StorageIconButton: View {
+    @State private var shown = false
+
+    var body: some View {
+        Button { shown = true } label: {
+            Image(systemName: "internaldrive")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(Studio.ink.opacity(0.75))
+                .frame(width: 32, height: 32)
+                .overlay(Circle().strokeBorder(Studio.rule, lineWidth: 0.5))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityLabel("Storage")
+        .sheet(isPresented: $shown) { StorageView().presentationSizing(.page) }
+    }
+}

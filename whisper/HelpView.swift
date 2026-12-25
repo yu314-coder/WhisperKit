@@ -108,7 +108,7 @@ struct HelpView: View {
                 Section(icon: "books.vertical", title: "Library",
                         body: "Every transcript is kept in the library, where you can search them. Open one to read it, rename it, or export it as text, subtitles (SRT, VTT), Markdown or JSON."),
                 Section(icon: "internaldrive", title: "Storage",
-                        body: "In the library or the model menu, tap Storage to see how much space each downloaded model and each of your files takes, and to delete what you don't need. Deleting a recording there keeps its transcript."),
+                        body: "Tap the drive button at the top of any tab to see how much space each downloaded model and each of your files takes, and to delete what you don't need. Deleting a recording there keeps its transcript."),
                 Section(icon: "waveform.badge.magnifyingglass", title: "Speech analysis",
                         body: "Under a finished transcript, or at the top of one in the library, Speech analysis shows how it was said: the pace and how it changed, the pauses, the voice's pitch and intonation, its loudness against the background noise, a spectrogram, who spoke for how long, hesitations, and the words used most. Tap the spectrogram or a pause to listen from there. It's all measured on this device."),
                 Section(icon: "lock.fill", title: "Private",

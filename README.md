@@ -12,7 +12,7 @@ On-device speech transcription and music generation for iPhone and iPad. Nothing
 - **Two more models, on the GPU with MLX** — [Qwen3-ASR 1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) (1.6 GB), the most accurate here for Chinese and Japanese, and [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2) (1.1 GB) for English and 24 other European languages.
 - **Library** — every transcript is saved with its audio and waveform, searchable by title, text or language; tap a line to play from it; speaker labels per segment.
 - **Export** as TXT, SRT, VTT, Markdown or JSON.
-- **Storage** — in the library and every model menu: what each downloaded model and each of your files takes, with a delete button for each.
+- **Storage** — the drive button at the top of every tab: what each downloaded model and each of your files takes, with a delete button for each.
 
 ## Live
 

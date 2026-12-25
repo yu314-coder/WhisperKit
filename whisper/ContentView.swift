@@ -755,6 +755,8 @@ struct ContentView: View {
                 }
                 .buttonStyle(PressableButtonStyle())
 
+                StorageIconButton()
+
                 HelpButton(topic: .transcribe)
             }
         }

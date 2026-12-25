@@ -182,15 +182,17 @@ struct MusicView: View {
 
     // MARK: - Top bar
 
-    private var topBar: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "music.note")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(Studio.accent)
+    private func topBarTitle(word: Bool = true, badge: Bool = true) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "music.note")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(Studio.accent)
+            if word {
                 Text("music")
                     .font(Studio.mono(13, weight: .semibold))
                     .foregroundColor(Studio.ink)
+            }
+            if badge {
                 // Said on the tab and here, so App Store users know the
                 // feature is still being improved.
                 Text("BETA")
@@ -202,26 +204,40 @@ struct MusicView: View {
                     .background(Capsule().fill(Studio.accent.opacity(0.12)))
                     .accessibilityLabel("Beta")
             }
-            Spacer()
-            Button { showModelPicker = true } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(modelOnDevice ? Studio.ok : Studio.mute.opacity(0.5))
-                        .frame(width: 6, height: 6)
-                    Text(YourModels.shared.music(for: selectedModel)?.name ?? selectedModel.displayName)
-                        .font(Studio.mono(11))
-                        .foregroundColor(Studio.ink.opacity(0.82))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(Studio.mute)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .overlay(Capsule().strokeBorder(Studio.rule, lineWidth: 0.5))
+        }
+    }
+
+    private var modelButton: some View {
+        Button { showModelPicker = true } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(modelOnDevice ? Studio.ok : Studio.mute.opacity(0.5))
+                    .frame(width: 6, height: 6)
+                Text(YourModels.shared.music(for: selectedModel)?.name ?? selectedModel.displayName)
+                    .font(Studio.mono(11))
+                    .foregroundColor(Studio.ink.opacity(0.82))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(Studio.mute)
             }
-            .buttonStyle(PressableButtonStyle())
-            .accessibilityLabel("Model, \(YourModels.shared.music(for: selectedModel)?.name ?? selectedModel.displayName)")
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .overlay(Capsule().strokeBorder(Studio.rule, lineWidth: 0.5))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityLabel("Model, \(YourModels.shared.music(for: selectedModel)?.name ?? selectedModel.displayName)")
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 0) {
+            // A long model name takes the room of the badge, which the tab
+            // shows too, and then of the word.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) { topBarTitle(); Spacer(minLength: 8); modelButton.fixedSize() }
+                HStack(spacing: 0) { topBarTitle(badge: false); Spacer(minLength: 8); modelButton.fixedSize() }
+                HStack(spacing: 0) { topBarTitle(word: false, badge: false); Spacer(minLength: 8); modelButton }
+            }
 
             Button { showLibrary = true } label: {
                 Image(systemName: "music.note.list")
@@ -233,6 +249,9 @@ struct MusicView: View {
             .buttonStyle(PressableButtonStyle())
             .padding(.leading, 8)
             .accessibilityLabel("Library")
+
+            StorageIconButton()
+                .padding(.leading, 6)
 
             HelpButton(topic: .music)
                 .padding(.leading, 6)
