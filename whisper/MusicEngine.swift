@@ -223,7 +223,9 @@ extension MusicEngine {
         let flag = CancellationFlag()
         try await withTaskCancellationHandler {
             try await Task.detached(priority: .userInitiated) { [weak self] in
-            _ = try generator.generate(caption: prompt, lyrics: lyrics, language: language,
+            // Length, tempo, key and meter go in as values, and ACE-Step's
+            // guide says to keep them out of the words. Flash's allows them.
+            _ = try generator.generate(caption: PromptMetadata.descriptionOnly(prompt), lyrics: lyrics, language: language,
                                        seconds: seconds, seed: seed, to: destination,
                                        known: PromptMetadata(parsing: prompt),
                                        // Off screen without background GPU time,

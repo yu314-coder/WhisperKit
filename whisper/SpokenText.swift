@@ -18,7 +18,11 @@ enum SpokenText {
         text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
-    static let types: [UTType] = [.plainText] + ["srt", "vtt"].flatMap { UTType.types(tag: $0, tagClass: .filenameExtension, conformingTo: nil) }
+    /// iOS has no type of its own for .srt, so Info.plist declares one; other
+    /// apps may have declared theirs, and then a file can be of that type.
+    static let types: [UTType] = [.plainText] + ["srt", "vtt"].flatMap { type in
+        UTType.types(tag: type, tagClass: .filenameExtension, conformingTo: nil) + [UTType(filenameExtension: type)].compactMap { $0 }
+    }
 
     enum Failure: LocalizedError {
         case tooBig, unreadable, empty

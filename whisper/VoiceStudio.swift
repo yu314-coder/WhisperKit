@@ -14,7 +14,14 @@ final class VoiceStudio {
     }
     private(set) var downloaded = VoiceModel.isDownloaded
     private(set) var downloadProgress: Double?
-    private(set) var sample = VoiceSample.load()
+    private(set) var samples = Dictionary(uniqueKeysWithValues: VoiceTone.allCases.compactMap { tone in
+        VoiceSample.load(tone).map { (tone, $0) }
+    })
+    /// The tone to speak in, and to record.
+    var tone = VoiceTone(rawValue: UserDefaults.standard.string(forKey: "voiceTone") ?? "") ?? .usual {
+        didSet { UserDefaults.standard.set(tone.rawValue, forKey: "voiceTone") }
+    }
+    var sample: VoiceSample? { samples[tone] }
     /// Of the recording being made: seconds, and loudness from 0 to 1.
     private(set) var recordedSeconds = 0.0
     private(set) var level = 0.0
@@ -145,7 +152,7 @@ final class VoiceStudio {
                 message = "That was too short or too quiet. Hold the device a little closer and read the whole sentence."
                 return
             }
-            sample = try VoiceSample.save(words, transcript: script)
+            samples[tone] = try VoiceSample.save(words, transcript: script, tone: tone)
         } catch {
             message = "The recording couldn't be kept: \(error.localizedDescription)"
         }
@@ -166,10 +173,12 @@ final class VoiceStudio {
         releaseAudio()
     }
 
-    func deleteSample() {
+    func deleteSamples(_ tones: [VoiceTone]) {
         stopPlaying()
-        VoiceSample.delete()
-        sample = nil
+        for tone in tones {
+            VoiceSample.delete(tone)
+            samples[tone] = nil
+        }
         Task { await SpeechRunner.shared.unload() }
     }
 

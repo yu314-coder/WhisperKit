@@ -675,7 +675,7 @@ private struct Chips: View {
 }
 
 /// Lays its views out left to right, starting a new row when one is full.
-private struct FlowLayout: Layout {
+struct FlowLayout: Layout {
     var spacing: CGFloat = 6
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

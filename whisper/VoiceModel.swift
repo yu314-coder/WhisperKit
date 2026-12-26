@@ -94,41 +94,66 @@ enum VoiceModel {
     }
 }
 
+/// How a recording is read. The model copies the way of speaking along with
+/// the voice, and takes no instructions, so each tone is its own recording.
+enum VoiceTone: String, CaseIterable, Identifiable, Sendable {
+    case usual, happy, serious, angry, gentle
+    var id: String { rawValue }
+
+    var name: String { rawValue.capitalized }
+    /// What to do while reading the sentence.
+    var direction: String {
+        switch self {
+        case .usual: "Read this aloud in your normal voice, somewhere quiet."
+        case .happy: "Read this aloud as if you had wonderful news: smile, and let your voice go up."
+        case .serious: "Read this aloud as if it were important: slowly, firmly and evenly."
+        case .angry: "Read this aloud as if you'd had enough: hard and sharp, but without shouting."
+        case .gentle: "Read this aloud as if to someone falling asleep: softly and slowly, but not in a whisper."
+        }
+    }
+}
+
 /// The user's voice: a recording of them reading a sentence shown on
 /// screen, and that sentence — the model needs the words with the sound.
 ///
 /// Kept in the app's own folder, out of the Files app and out of backups.
 struct VoiceSample: Equatable, Sendable {
+    let tone: VoiceTone
     let transcript: String
     /// Tells one recording from the next.
     let recorded: Date
 
     private static let folder = URL.applicationSupportDirectory.appendingPathComponent("Voice", isDirectory: true)
-    static let audioURL = folder.appendingPathComponent("sample.wav")
-    private static let textURL = folder.appendingPathComponent("sample.txt")
+    /// "sample" is from before there were tones.
+    private static func file(_ tone: VoiceTone, _ type: String) -> URL {
+        folder.appendingPathComponent("\(tone == .usual ? "sample" : tone.rawValue).\(type)")
+    }
+    var audioURL: URL { Self.file(tone, "wav") }
 
-    static func load() -> VoiceSample? {
-        guard let text = try? String(contentsOf: textURL, encoding: .utf8),
-              let date = (try? FileManager.default.attributesOfItem(atPath: audioURL.path))?[.modificationDate] as? Date
+    static func load(_ tone: VoiceTone) -> VoiceSample? {
+        guard let text = try? String(contentsOf: file(tone, "txt"), encoding: .utf8),
+              let date = (try? FileManager.default.attributesOfItem(atPath: file(tone, "wav").path))?[.modificationDate] as? Date
         else { return nil }
-        return VoiceSample(transcript: text, recorded: date)
+        return VoiceSample(tone: tone, transcript: text, recorded: date)
     }
 
-    static func save(_ samples: [Float], transcript: String) throws -> VoiceSample? {
+    static func save(_ samples: [Float], transcript: String, tone: VoiceTone) throws -> VoiceSample? {
         var folder = Self.folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)
-        try SpokenAudio.wav(samples).write(to: audioURL, options: .atomic)
-        try transcript.write(to: textURL, atomically: true, encoding: .utf8)
-        return load()
+        try SpokenAudio.wav(samples).write(to: file(tone, "wav"), options: .atomic)
+        try transcript.write(to: file(tone, "txt"), atomically: true, encoding: .utf8)
+        return load(tone)
     }
 
-    static func delete() { try? FileManager.default.removeItem(at: folder) }
+    static func delete(_ tone: VoiceTone) {
+        for type in ["wav", "txt"] { try? FileManager.default.removeItem(at: file(tone, type)) }
+    }
 
     /// 24 kHz mono, as saved.
-    func audio() throws -> [Float] { try SpokenAudio.samples(of: Self.audioURL) }
+    func audio() throws -> [Float] { try SpokenAudio.samples(of: audioURL) }
 
     // MARK: - What to read
 

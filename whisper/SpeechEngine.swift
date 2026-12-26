@@ -242,7 +242,8 @@ actor SpeechRunner {
 
     /// Lets go of the models, unless Live is recording with one.
     func unload() {
-        guard live == nil else { return }
+        // With nothing loaded there's nothing to hand back, and asking would start MLX up.
+        guard live == nil, speaker != nil || qwen != nil || canary != nil || nemotron != nil else { return }
         speaker = nil
         voice = nil
         qwen = nil

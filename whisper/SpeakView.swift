@@ -49,8 +49,14 @@ struct SpeakView: View {
         .onDisappear { studio.disappear() }
         .onChange(of: words.isEmpty) { _, empty in if empty { savedStarts = "" } }
         .onChange(of: studio.sample) { _, _ in recordingAgain = false }
+        .onChange(of: studio.tone) { _, _ in recordingAgain = false }
         .confirmationDialog("Delete your voice?", isPresented: $confirmsDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { studio.deleteSample() }
+            if studio.samples.count > 1 {
+                Button("Delete \(studio.tone.name)", role: .destructive) { studio.deleteSamples([studio.tone]) }
+                Button("Delete all \(studio.samples.count) recordings", role: .destructive) { studio.deleteSamples(VoiceTone.allCases) }
+            } else {
+                Button("Delete", role: .destructive) { studio.deleteSamples([studio.tone]) }
+            }
         } message: {
             Text("The recording is removed from this device. You can record it again.")
         }
@@ -158,14 +164,15 @@ struct SpeakView: View {
                     }
                 }
             }
+            tones
             if showsRecorder {
                 recorder
             } else {
-                Label("Recorded", systemImage: "checkmark.circle.fill")
+                Label("\(studio.tone.name) recorded", systemImage: "checkmark.circle.fill")
                     .font(Studio.text(15))
                     .foregroundColor(Studio.ok)
                 HStack(spacing: 18) {
-                    smallButton("Listen", icon: "play.fill") { studio.play(VoiceSample.audioURL) }
+                    smallButton("Listen", icon: "play.fill") { if let sample = studio.sample { studio.play(sample.audioURL) } }
                     smallButton("Record again", icon: "mic") { recordingAgain = true }
                     smallButton("Delete", icon: "trash") { confirmsDelete = true }
                 }
@@ -174,8 +181,34 @@ struct SpeakView: View {
         }
     }
 
+    /// Each tone is a recording of its own; a tick marks those made.
+    private var tones: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(VoiceTone.allCases) { tone in
+                        let chosen = tone == studio.tone, recorded = studio.samples[tone] != nil
+                        Button { studio.tone = tone } label: {
+                            Label(tone.name, systemImage: recorded ? "checkmark" : "mic")
+                                .font(Studio.text(13, weight: .semibold))
+                                .foregroundColor(chosen ? Studio.onAccent : Studio.ink)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(chosen ? Studio.accent : Studio.sunk))
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .accessibilityLabel("\(tone.name), \(recorded ? "recorded" : "not recorded")")
+                        .accessibilityAddTraits(chosen ? .isSelected : [])
+                    }
+                }
+            }
+            .disabled(studio.phase == .recording || studio.phase == .speaking)
+            note("Speech takes the tone chosen here. Each one is a short recording of you.")
+        }
+    }
+
     @ViewBuilder private var recorder: some View {
-        explanation("Read this aloud in your normal voice, somewhere quiet. Read it exactly: the model learns from the words and the sound together.")
+        explanation(studio.tone.direction + " Read it exactly: the model learns from the words and the sound together.")
         Text(script)
             .font(Studio.text(18))
             .foregroundColor(Studio.ink)

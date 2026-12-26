@@ -17,11 +17,11 @@ On-device speech transcription and music generation for iPhone and iPad. Nothing
 ## Live
 
 - **Listen** — the words appear as you speak, with [Nemotron 3.5 ASR](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b).
-- **Speak in my voice** — record yourself once, reading a sentence on screen, then type anything, or import an SRT, VTT or TXT file (subtitles can keep their timing), and hear it in your voice in any of ten languages, with [Qwen3-TTS 0.6B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) (2.0 GB). The sample is recorded in the app, never imported, and stays on the device; shared files are marked as AI-generated. Not offered on the China mainland App Store.
+- **Speak in my voice** — record yourself once, reading a sentence on screen, then type anything, or import an SRT, VTT or TXT file (subtitles can keep their timing), and hear it in your voice in any of ten languages and in the tones you've recorded (usual, happy, serious, angry, gentle), with [Qwen3-TTS 0.6B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) (2.0 GB). The sample is recorded in the app, never imported, and stays on the device; shared files are marked as AI-generated. Not offered on the China mainland App Store.
 
 ## Make music (beta)
 
-- **Describe the music** — style, mood, instruments, voice; say a length ("90 seconds", "2:30"), a tempo or a key and it is used.
+- **Describe the music** — style, mood, instruments, voice; say a length ("90 seconds", "2:30"), a tempo or a key and it is used. The parts of a good description, from the model makers' prompting guides, are under the box with words to tap, and tips point out contradictions or lyrics too long for the song.
 - **Lyrics in either box** — type them in the lyrics box or right in the description (`lyric is "…"`, `歌词是「…」`, lines after a blank line). On devices with Apple Intelligence, Apple's on-device language model finds them (`LyricsFinder.swift`), and every line it returns must appear in the prompt letter for letter. Section tags are added for the model; the sung language follows the lyrics' script.
 - **Fuller arrangement** (ACE-Step, on by default) — the planner writes a full arrangement after your words, which stay first and unchanged.
 - **Three versions** — ACE-Step 1.5 (2B, on the Neural Engine, ~9 GB download), XL (4B at int8, ~11 GB) and XL Full (4B at float16, ~15 GB). Weights come from this repository's [releases](https://github.com/yu314-coder/WhisperKit/releases).
@@ -65,6 +65,7 @@ Swift Package Manager resolves WhisperKit and mlx-swift on first build. mlx-swif
 | `whisper/ACEPlanner.swift` | The 5 Hz language-model planner (song layout, captions) |
 | `whisper/ACENeuralTransformer.swift` | The 2B transformer as Core ML programs on the Neural Engine |
 | `whisper/FlashPipeline.swift` | ACE Music V1 Flash pipeline: writer → text readers → renderer → decoder |
+| `whisper/MusicPrompt.swift` | The parts of a good description, words to add, and tips |
 | `whisper/MusicRequest.swift` | Sorts a prompt into description and lyrics |
 | `whisper/LyricsFinder.swift` | On-device lyric detection with Foundation Models |
 | `whisper/MediaLink.swift`, `LinkImportSheet.swift` | Transcribe a link |

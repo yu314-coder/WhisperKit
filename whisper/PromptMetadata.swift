@@ -39,7 +39,7 @@ struct PromptMetadata: Equatable {
         seconds = Self.duration(in: style) ?? sections.last.map {
             min(max($0.end, Self.secondsRange.lowerBound), Self.secondsRange.upperBound)
         }
-        bpm = Self.firstInt(in: prompt, patterns: [#"(\d{2,3})\s*-?\s*bpm\b"#, #"\bbpm\s*[:=]?\s*(\d{2,3})\b"#])
+        bpm = Self.firstInt(in: prompt, patterns: Self.tempoPatterns)
             .flatMap { (30 ... 300).contains($0) ? $0 : nil }
         keyscale = Self.key(in: prompt)
         timeSignature = Self.meter(in: prompt)
@@ -53,9 +53,12 @@ struct PromptMetadata: Equatable {
     /// The first length named, clamped to what the models can make. The
     /// first, because a prompt describing "a 90-second spot with a 10 second
     /// intro" means the whole piece before its parts.
-    static func duration(in text: String) -> Int? {
+    static func duration(in text: String) -> Int? { statedDuration(in: text)?.seconds }
+
+    /// The first length named, and where.
+    private static func statedDuration(in text: String) -> (seconds: Int, range: NSRange)? {
         let lowered = text.lowercased()
-        var found: [(position: Int, seconds: Double)] = []
+        var found: [(range: NSRange, seconds: Double)] = []
         func scan(_ pattern: String, _ value: ([Double?]) -> Double?) {
             guard let regex = PromptRegex.cached(pattern) else { return }
             let range = NSRange(lowered.startIndex ..< lowered.endIndex, in: lowered)
@@ -63,7 +66,7 @@ struct PromptMetadata: Equatable {
                 let groups: [Double?] = (1 ..< match.numberOfRanges).map { index in
                     Range(match.range(at: index), in: lowered).flatMap { Double(lowered[$0]) }
                 }
-                if let seconds = value(groups) { found.append((match.range.location, seconds)) }
+                if let seconds = value(groups) { found.append((match.range, seconds)) }
             }
         }
         // 1:21
@@ -78,7 +81,8 @@ struct PromptMetadata: Equatable {
         }
         // 81 seconds, 81-second, 81 sec — but not a drum machine's "808s".
         scan(#"(?<![\d.])(\d+(?:\.\d+)?)\s*-?\s*(seconds?|secs?)\b"#) { g in g[0] }
-        scan(#"(?<![\d.:])(\d{1,3})s\b"#) { g in
+        // Nor a decade: "80s synth-pop", "the 90s". "90s of piano" is a length.
+        scan(#"(?<!\bthe )(?<![\d.:])(?![5-9]0s[ -](?!(?:of|long|with|at|in|and)\b)[a-z])(\d{1,3})s\b"#) { g in
             guard let s = g[0], ![303, 606, 707, 808, 909].contains(Int(s)) else { return nil }
             return s
         }
@@ -91,9 +95,54 @@ struct PromptMetadata: Equatable {
 
         // A "1 minute 21 seconds" also contains a bare "21 seconds"; the
         // earliest match is the whole phrase.
-        guard let first = found.min(by: { $0.position < $1.position }) else { return nil }
+        guard let first = found.min(by: { $0.range.location < $1.range.location }) else { return nil }
         let rounded = Int(first.seconds.rounded())
-        return min(max(rounded, secondsRange.lowerBound), secondsRange.upperBound)
+        return (min(max(rounded, secondsRange.lowerBound), secondsRange.upperBound), first.range)
+    }
+
+    // MARK: - Taking settings out
+
+    enum Setting: CaseIterable { case length, tempo, key, meter }
+
+    /// The description as ACE-Step wants it: length, tempo, key and meter
+    /// are given to the model as values, and its guide says to keep them
+    /// out of the words. A prompt with a timeline, or with nothing else in
+    /// it, stays as it is.
+    static func descriptionOnly(_ prompt: String) -> String {
+        guard timeline(in: prompt).0.isEmpty else { return prompt }
+        let bare = Setting.allCases.reduce(prompt) { removing($1, from: $0) }
+        return bare.contains(where: \.isLetter) ? bare : prompt
+    }
+
+    /// `text` without the setting it states, and the small words that led
+    /// to it ("at 120 BPM", "in the key of C minor", "2 minutes long").
+    static func removing(_ setting: Setting, from text: String) -> String {
+        let found: NSRange?
+        let whole = NSRange(text.startIndex..., in: text)
+        func first(_ pattern: String, _ options: NSRegularExpression.Options = []) -> NSRange? {
+            PromptRegex.cached(pattern, options)?.firstMatch(in: text, range: whole)?.range
+        }
+        switch setting {
+        case .length:
+            found = text.lowercased().utf16.count == text.utf16.count ? statedDuration(in: text)?.range : nil
+        case .tempo:
+            found = firstInt(in: text, patterns: tempoPatterns).map { (30 ... 300).contains($0) } == true
+                ? tempoPatterns.lazy.compactMap { first($0, .caseInsensitive) }.first : nil
+        case .key:
+            found = key(in: text) == nil ? nil : first(keyPattern)
+        case .meter:
+            found = meter(in: text) == nil ? nil : first(meterPattern)
+        }
+        guard let found, let range = Range(found, in: text) else { return text }
+        var before = String(text[..<range.lowerBound]), after = String(text[range.upperBound...])
+        if let lead = before.range(of: #"(?i)(?:(?<![a-z])(?:at|in|for|about|around|lasting|length|tempo|key|the|of|is)[\s:=]+)+$"#,
+                                   options: .regularExpression) {
+            before.removeSubrange(lead)
+        }
+        if let tail = after.range(of: #"^(?i)[ \t]*-?(?:(?:long|in length|time signature|time|tempo|of)\b)?"#, options: .regularExpression) {
+            after.removeSubrange(tail)
+        }
+        return MusicRequest.tidy(before + " " + after)
     }
 
     // MARK: - Timeline
@@ -144,6 +193,10 @@ struct PromptMetadata: Equatable {
 
     // MARK: - Tempo, key, meter
 
+    private static let tempoPatterns = [#"(\d{2,3})\s*-?\s*bpm\b"#, #"\bbpm\s*[:=]?\s*(\d{2,3})\b"#]
+    private static let keyPattern = #"\b([A-G])\s?(#|♯|b|♭|-?sharp|-?flat)?\s+(major|minor|maj|min)\b"#
+    private static let meterPattern = #"(?<![\d/])([2346])/(4|8)(?![\d/])"#
+
     private static func firstInt(in text: String, patterns: [String]) -> Int? {
         for pattern in patterns {
             guard let regex = PromptRegex.cached(pattern, .caseInsensitive),
@@ -158,8 +211,7 @@ struct PromptMetadata: Equatable {
     /// "C minor", "F# major", "B flat minor", "Ebm"-style shorthand is left
     /// alone. The note must be a capital: "a minor detail" is not a key.
     private static func key(in text: String) -> String? {
-        let pattern = #"\b([A-G])\s?(#|♯|b|♭|-?sharp|-?flat)?\s+(major|minor|maj|min)\b"#
-        guard let regex = PromptRegex.cached(pattern),
+        guard let regex = PromptRegex.cached(keyPattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex ..< text.endIndex, in: text)),
               let note = Range(match.range(at: 1), in: text).map({ String(text[$0]) }),
               let mode = Range(match.range(at: 3), in: text).map({ String(text[$0]) })
@@ -175,7 +227,7 @@ struct PromptMetadata: Equatable {
     }
 
     private static func meter(in text: String) -> Int? {
-        guard let regex = PromptRegex.cached(#"(?<![\d/])([2346])/(4|8)(?![\d/])"#),
+        guard let regex = PromptRegex.cached(meterPattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex ..< text.endIndex, in: text)),
               let beats = Range(match.range(at: 1), in: text).flatMap({ Int(text[$0]) }),
               let unit = Range(match.range(at: 2), in: text).map({ String(text[$0]) })

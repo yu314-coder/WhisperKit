@@ -49,17 +49,8 @@ struct MusicView: View {
                                          "cs", "ro", "hu", "tr", "id", "ms", "vi", "ca", "hr", "sk", "lt", "is"]
         .filter(Languages.aceStepCodes.contains)
 
-    /// One tap from an empty box to something that makes good music.
-    private static let styles: [(name: String, prompt: String)] = [
-        ("Lo-fi", "Warm lo-fi hip hop beat with mellow keys, soft drums and vinyl crackle"),
-        ("Cinematic", "Epic cinematic orchestral score with soaring strings, brass and big drums"),
-        ("Acoustic", "Warm acoustic folk song with fingerpicked guitar and soft percussion"),
-        ("Pop", "Upbeat modern pop with bright synths, punchy drums and a catchy groove"),
-        ("Jazz", "Smooth jazz trio with piano, upright bass and brushed drums"),
-        ("Ambient", "Calm ambient soundscape with soft pads, gentle textures and slow evolving chords"),
-        ("Rock", "Energetic rock anthem with driving electric guitars, bass and big drums"),
-        ("EDM", "Festival EDM track with a pulsing bassline, bright leads and a big drop"),
-    ]
+    /// The part of the description whose words are shown under the box.
+    @State private var openPart: MusicPart? = .style
 
     var body: some View {
         VStack(spacing: 0) {
@@ -303,6 +294,18 @@ struct MusicView: View {
                     Button("Clear") { prompt = "" }
                         .font(Studio.mono(10, weight: .semibold))
                         .foregroundColor(Studio.mute)
+                } else {
+                    // Only over an empty box, so nothing typed is replaced.
+                    Menu {
+                        ForEach(MusicPrompt.examples, id: \.name) { example in
+                            Button(example.name) { prompt = example.prompt }
+                        }
+                    } label: {
+                        Label("Examples", systemImage: "text.badge.star")
+                            .font(Studio.mono(10, weight: .semibold))
+                            .foregroundColor(Studio.accent)
+                    }
+                    .accessibilityHint("Fills in a complete description to change")
                 }
                 if !clips.isEmpty {
                     Button { showLibrary = true } label: {
@@ -315,28 +318,11 @@ struct MusicView: View {
             }
             // Multi-line on purpose: return starts a new line, a pasted
             // song keeps its shape, and lyrics typed here are sung.
-            editor($prompt, placeholder: "A slow lo-fi beat with warm bass and vinyl crackle, 1 minute 30 seconds\n\nLyrics can go here too, after a blank line",
+            editor($prompt, placeholder: "Piano ballad with a breathy female vocal, melancholic, with strings, builds to a big final chorus, 2 minutes",
                    focus: $promptFocused, minHeight: 96, size: 15)
 
-            // Styles: fill an empty box, or add to what is there.
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    ForEach(Self.styles, id: \.name) { style in
-                        Button {
-                            let current = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                            prompt = current.isEmpty ? style.prompt : "\(current), \(style.name.lowercased())"
-                        } label: {
-                            Text(style.name)
-                                .font(Studio.text(12, weight: .medium))
-                                .foregroundColor(Studio.ink.opacity(0.8))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(Studio.sunk))
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                    }
-                }
-            }
+            partGuide
+            tipRows
 
             // What the prompt set — length always, the rest when stated.
             ScrollView(.horizontal, showsIndicators: false) {
@@ -346,6 +332,91 @@ struct MusicView: View {
             }
 
             if selectedModel.offersFullerArrangement { fullerArrangementToggle }
+        }
+    }
+
+    /// The makers' guides as something to tap: the parts of a good
+    /// description, ticked as the words cover them, and words for the open
+    /// one. They are written into the box, where they can be changed.
+    private var partGuide: some View {
+        let description = request.description
+        let settings = promptSettings
+        return VStack(alignment: .leading, spacing: 10) {
+            FlowLayout(spacing: 6) {
+                ForEach(MusicPart.allCases) { part in
+                    let covered = part.isCovered(by: description, settings: settings)
+                    let open = openPart == part
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { openPart = open ? nil : part }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: covered ? "checkmark" : "plus")
+                                .font(.system(size: 9, weight: .bold))
+                            Text(part.name).font(Studio.text(12, weight: .semibold))
+                        }
+                        .foregroundColor(open ? Studio.onAccent : covered ? Studio.accent : Studio.ink.opacity(0.75))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(open ? Studio.accent : covered ? Studio.accent.opacity(0.12) : Studio.sunk))
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel("\(part.name), \(covered ? "described" : "not described yet")")
+                    .accessibilityHint(open ? "Hides its words" : "Shows words to add")
+                    .accessibilityAddTraits(open ? .isSelected : [])
+                }
+            }
+            if let part = openPart {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(part.advice)
+                        .font(Studio.text(12))
+                        .foregroundColor(Studio.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                    FlowLayout(spacing: 6) {
+                        ForEach(part.words, id: \.self) { word in wordButton(word, of: part, in: description) }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Studio.rule, lineWidth: 0.5))
+            }
+        }
+    }
+
+    private func wordButton(_ word: String, of part: MusicPart, in description: String) -> some View {
+        let chosen = MusicPrompt.isChosen(word, of: part, in: description)
+        return Button {
+            prompt = MusicPrompt.toggling(word, of: part, in: prompt, request: request)
+        } label: {
+            Text(word)
+                .font(Studio.text(12, weight: .medium))
+                .foregroundColor(chosen ? Studio.accent : Studio.ink.opacity(0.8))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(chosen ? Studio.accent.opacity(0.14) : Studio.sunk))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    /// What the guides would change about this prompt. Advice, in the
+    /// neutral tone of the other notes: Generate works either way.
+    @ViewBuilder
+    private var tipRows: some View {
+        let tips = findingLyrics ? [] : MusicPrompt.tips(
+            description: request.description, lyrics: request.lyrics, settings: promptSettings,
+            seconds: Int(effectiveSeconds), isFlash: selectedModel == .aceMusicFlash)
+        ForEach(tips) { tip in
+            VStack(alignment: .leading, spacing: 6) {
+                noteRow(icon: "lightbulb", tint: Studio.accent, text: tip.text)
+                if let length = tip.length {
+                    Button("Make it \(MusicPrompt.lengthInWords(length))") {
+                        prompt = MusicPrompt.settingLength(length, in: prompt, request: request)
+                    }
+                    .font(Studio.text(13, weight: .semibold))
+                    .foregroundColor(Studio.accent)
+                    .padding(.leading, 24)
+                }
+            }
         }
     }
 
@@ -392,7 +463,7 @@ struct MusicView: View {
         if let seconds = settings.seconds {
             pills.append("⏱ \(Self.formatLength(Double(seconds)))")
         } else {
-            pills.append("⏱ \(Self.formatLength(Self.defaultSeconds)) · say “90 seconds” or “2:30” to change")
+            pills.append("⏱ \(Self.formatLength(Self.defaultSeconds)) unless you say")
         }
         if let bpm = settings.bpm { pills.append("\(bpm) BPM") }
         if let key = settings.keyscale { pills.append(key) }
@@ -492,7 +563,7 @@ struct MusicView: View {
                 .lineLimit(1)
                 .accessibilityLabel("Sung in \(languageLabel)")
             }
-            editor($lyrics, placeholder: "Type or paste the words to sing",
+            editor($lyrics, placeholder: "Walking down the empty street\nCity lights beneath my feet\n\nHold on, don't let go (don't let go)\nWe will find our way back home",
                    focus: $lyricsFocused, minHeight: 120, size: 14)
             Text(lyricsHint)
                 .font(Studio.text(12))
@@ -513,7 +584,7 @@ struct MusicView: View {
             return "The lyrics in your prompt will be sung. They can go here instead — either works."
         }
         return sendsLyrics
-            ? "Put a blank line between verses. A verse you repeat is sung as the chorus."
+            ? "One short phrase per line, and a blank line between verses. Write the chorus out each time it returns. (Brackets) are backing vocals."
             : "Leave empty for an instrumental, or put lyrics in the prompt above."
     }
 
