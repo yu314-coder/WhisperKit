@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 import NaturalLanguage
@@ -53,8 +54,10 @@ enum VoiceModel {
 
     /// `text` in pieces of a sentence or more, up to about 12 seconds each:
     /// the model keeps a voice steadiest over short stretches.
-    static func pieces(of text: String, language: String?) -> [(text: String, language: String?)] {
-        let whole = language ?? detect(text)
+    ///
+    /// - Parameter usual: the language of what `text` is part of, for when it's too short to tell.
+    static func pieces(of text: String, language: String?, usual: String? = nil) -> [(text: String, language: String?)] {
+        let whole = language ?? usual ?? detect(text)
         var pieces: [String] = []
         for paragraph in text.components(separatedBy: .newlines) {
             var current = ""
@@ -167,13 +170,16 @@ enum SpokenAudio {
         func chunk(_ id: String, _ body: Data) -> Data {
             Data(id.utf8) + little(UInt32(body.count)) + body + (body.count % 2 == 0 ? Data() : Data([0]))
         }
-        let sound = samples.map { Int16(max(-1, min(1, $0)) * 32_767).littleEndian }
         var body = Data("WAVE".utf8)
         body += chunk("fmt ", little(UInt16(1)) + little(UInt16(1)) + little(UInt32(rate)) + little(UInt32(rate * 2))
                       + little(UInt16(2)) + little(UInt16(16)))
         if let comment { body += chunk("LIST", Data("INFO".utf8) + chunk("ICMT", Data(comment.utf8) + Data([0]))) }
-        body += chunk("data", sound.withUnsafeBytes { Data($0) })
+        body += chunk("data", sixteenBit(samples))
         return chunk("RIFF", body)
+    }
+
+    static func sixteenBit(_ samples: [Float]) -> Data {
+        samples.map { Int16(max(-1, min(1, $0)) * 32_767).littleEndian }.withUnsafeBytes { Data($0) }
     }
 
     static func samples(of url: URL) throws -> [Float] {
@@ -184,10 +190,9 @@ enum SpokenAudio {
         return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
     }
 
-    /// Without the silence before and after the words, but for a moment of it,
-    /// and with a soft recording made louder: the voice made from it is as
-    /// loud as it is. Empty if nothing was said.
-    static func trimmed(_ samples: [Float]) -> [Float] {
+    /// Without the silence before and after the words, but for a moment of it.
+    /// Empty if nothing was said.
+    static func withoutSilence(_ samples: [Float]) -> ArraySlice<Float> {
         let frame = rate / 50
         let levels = stride(from: 0, to: samples.count, by: frame).map { start in
             let part = samples[start ..< min(start + frame, samples.count)]
@@ -198,9 +203,49 @@ enum SpokenAudio {
         guard loudest > 0.002,
               let first = levels.firstIndex(where: { $0 > loudest / 10 }),
               let last = levels.lastIndex(where: { $0 > loudest / 10 }) else { return [] }
-        let words = samples[max(0, first * frame - rate / 10) ..< min(samples.count, (last + 1) * frame + rate / 5)]
+        return samples[max(0, first * frame - rate / 10) ..< min(samples.count, (last + 1) * frame + rate / 5)]
+    }
+
+    /// `withoutSilence`, and with a soft recording made louder: the voice made
+    /// from it is as loud as it is.
+    static func trimmed(_ samples: [Float]) -> [Float] {
+        let words = withoutSilence(samples)
         let peak = words.reduce(0) { max($0, abs($1)) }
-        let gain = peak < 0.5 ? min(20, 0.5 / peak) : 1
+        let gain = peak < 0.5 && peak > 0 ? min(20, 0.5 / peak) : 1
         return words.map { $0 * gain }
+    }
+
+    /// The same speech in less time and at the same pitch (WSOLA): windows of
+    /// it are laid closer together, each moved a little to where its waves
+    /// line up with those before.
+    static func faster(_ samples: [Float], by speed: Double) -> [Float] {
+        let hop = rate / 80, window = hop * 2, reach = rate / 100
+        guard speed > 1.01, samples.count > window * 2 + reach else { return samples }
+        let fade = (0 ..< hop).map { Float(0.5 - 0.5 * cos(Double.pi * (Double($0) + 0.5) / Double(hop))) }
+        let length = Int(Double(samples.count) / speed)
+        var out = Array(samples[0 ..< hop])
+        out.reserveCapacity(length + window)
+        // Where the sound just written would carry on.
+        var onward = hop
+        samples.withUnsafeBufferPointer { sound in
+            while out.count + hop <= length {
+                let aim = Int(Double(out.count) * speed)
+                let last = sound.count - window
+                guard onward <= last else { break }
+                var best = min(aim, last), most = -Float.infinity
+                for start in stride(from: max(0, aim - reach), through: min(last, aim + reach), by: 1) {
+                    var match: Float = 0, energy: Float = 0
+                    vDSP_dotpr(sound.baseAddress! + start, 1, sound.baseAddress! + onward, 1, &match, vDSP_Length(hop))
+                    vDSP_svesq(sound.baseAddress! + start, 1, &energy, vDSP_Length(hop))
+                    let likeness = match / (energy + 1e-6).squareRoot()
+                    if likeness > most { (best, most) = (start, likeness) }
+                }
+                for index in 0 ..< hop {
+                    out.append(sound[onward + index] * (1 - fade[index]) + sound[best + index] * fade[index])
+                }
+                onward = best + hop
+            }
+        }
+        return out
     }
 }

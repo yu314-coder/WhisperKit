@@ -9,7 +9,9 @@ final class VoiceStudio {
     static let shared = VoiceStudio()
 
     enum Phase: Equatable { case idle, downloading, recording, speaking }
-    private(set) var phase = Phase.idle
+    private(set) var phase = Phase.idle {
+        didSet { ScreenAwake.set(.speaking, phase == .speaking) }
+    }
     private(set) var downloaded = VoiceModel.isDownloaded
     private(set) var downloadProgress: Double?
     private(set) var sample = VoiceSample.load()
@@ -18,6 +20,10 @@ final class VoiceStudio {
     private(set) var level = 0.0
     /// Seconds of speech made so far.
     private(set) var spokenSeconds = 0.0
+    /// About how long the whole will be, in seconds.
+    private(set) var expectedSeconds = 0.0
+    /// Rather than while it's made: it's long, or its lines wait for their times.
+    private(set) var playsWhenDone = false
     /// The last speech made, for playing again and sharing.
     private(set) var result: URL?
     private(set) var isPlaying = false
@@ -26,6 +32,9 @@ final class VoiceStudio {
     /// The recording stops by itself here; the sentence takes about ten seconds.
     static let longestSample = 25.0
     private static let shortestSample = 4.0
+    /// Longer than this, speech plays from its file once made: kept ready to
+    /// play as it's made, an hour of it would take 350 MB of memory.
+    static let longestStream = 600.0
 
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -166,7 +175,8 @@ final class VoiceStudio {
 
     // MARK: - Speaking
 
-    func speak(_ text: String, language: String?) {
+    /// - Parameter starts: when to say each line, in seconds; empty to say them one after another.
+    func speak(_ text: String, language: String?, starts: [Double] = []) {
         guard phase == .idle, let sample else { return }
         #if targetEnvironment(simulator)
         message = "Speaking needs a real device: the Simulator's GPU can't run it."
@@ -178,19 +188,24 @@ final class VoiceStudio {
         phase = .speaking
         // Whisper, if it's loaded in the Transcribe tab, lets go of its memory.
         NotificationCenter.default.post(name: ModelMemory.releaseTranscription, object: nil)
-        activatePlayback()
-        let stream = SpeechStream(expected: VoiceModel.seconds(text))
-        stream.onFinish = { [weak self] in self?.streamEnded() }
+        expectedSeconds = Self.seconds(text, starts: starts)
+        playsWhenDone = !starts.isEmpty || expectedSeconds > Self.longestStream
+        let stream = playsWhenDone ? nil : SpeechStream(expected: expectedSeconds)
+        if stream != nil { activatePlayback() }
+        stream?.onFinish = { [weak self] in self?.streamEnded() }
         self.stream = stream
         work = Task {
-            let made = SpokenPieces()
+            var made: SpokenFile?
             do {
-                try await SpeechRunner.shared.speak(text, language: language, sample: sample,
+                let file = try SpokenFile(Self.newFile())
+                made = file
+                try await SpeechRunner.shared.speak(text, language: language, starts: starts, sample: sample,
                                                     isCancelled: { GPUGate.waitUntilOpen(); return Task.isCancelled }) { audio in
-                    made.append(audio)
+                    file.append(audio)
                     Task { @MainActor in
                         guard self.stream === stream else { return }
                         self.spokenSeconds += Double(audio.count) / Double(SpokenAudio.rate)
+                        guard let stream else { return }
                         stream.add(audio)
                         self.isPlaying = stream.isPlaying
                     }
@@ -199,16 +214,24 @@ final class VoiceStudio {
             } catch {
                 message = "Couldn't speak: \(error.localizedDescription)"
             }
-            let all = made.all
-            if !all.isEmpty { result = Self.keep(all) }
+            do { result = try made?.finish() } catch {
+                message = "The speech couldn't be saved: \(error.localizedDescription)"
+            }
             phase = .idle
-            if self.stream === stream {
+            if let stream, self.stream === stream {
                 stream.end()
                 isPlaying = stream.isPlaying
             }
+            if stream == nil, visible, !Task.isCancelled, let result { play(result) }
             if !visible { await SpeechRunner.shared.unload() }
         }
         #endif
+    }
+
+    /// About how long `text` takes to say, in seconds.
+    static func seconds(_ text: String, starts: [Double]) -> Double {
+        guard let last = starts.last else { return VoiceModel.seconds(text) }
+        return last + VoiceModel.seconds(SpokenText.lines(text).last ?? "")
     }
 
     /// Stops making speech; what was made is kept.
@@ -219,14 +242,10 @@ final class VoiceStudio {
         isPlaying = false
     }
 
-    private static func keep(_ samples: [Float]) -> URL? {
+    private static func newFile() -> URL {
         let stamp = Date().formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits)",
                                                timeZone: .current, calendar: .current))
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Spoken \(stamp).wav")
-        do {
-            try SpokenAudio.wav(samples, comment: "AI-generated speech, made with \(VoiceModel.displayName) in Whisperkit").write(to: url)
-            return url
-        } catch { return nil }
+        return FileManager.default.temporaryDirectory.appendingPathComponent("Spoken \(stamp).wav")
     }
 
     // MARK: - Playing
@@ -276,12 +295,52 @@ private final class PlayerDelegate: NSObject, AVAudioPlayerDelegate {
     }
 }
 
-/// The audio made so far, gathered off the main actor.
-private final class SpokenPieces: @unchecked Sendable {
-    private var samples: [Float] = []
+/// The audio made so far, written to its WAV file as it comes, off the main actor.
+final class SpokenFile: @unchecked Sendable {
+    private let url: URL
+    private let handle: FileHandle
+    private let headerBytes: Int
+    private var soundBytes = 0
+    private var failure: Error?
     private let lock = NSLock()
-    func append(_ more: [Float]) { lock.withLock { samples += more } }
-    var all: [Float] { lock.withLock { samples } }
+
+    init(_ url: URL) throws {
+        let header = SpokenAudio.wav([], comment: "AI-generated speech, made with \(VoiceModel.displayName) in Whisperkit")
+        try header.write(to: url)
+        (self.url, headerBytes) = (url, header.count)
+        handle = try FileHandle(forWritingTo: url)
+        try handle.seekToEnd()
+    }
+
+    func append(_ samples: [Float]) {
+        lock.withLock {
+            guard failure == nil else { return }
+            let sound = SpokenAudio.sixteenBit(samples)
+            do {
+                try handle.write(contentsOf: sound)
+                soundBytes += sound.count
+            } catch { failure = error }
+        }
+    }
+
+    /// Fills in the lengths the header left open. Nil, and no file, if nothing was made.
+    func finish() throws -> URL? {
+        try lock.withLock {
+            defer { try? handle.close() }
+            guard soundBytes > 0 else {
+                try? FileManager.default.removeItem(at: url)
+                if let failure { throw failure }
+                return nil
+            }
+            // The file's length without "RIFF" and this number; then the sound's, last in the header.
+            for (offset, length) in [(4, headerBytes - 8 + soundBytes), (headerBytes - 4, soundBytes)] {
+                try handle.seek(toOffset: UInt64(offset))
+                try handle.write(contentsOf: withUnsafeBytes(of: UInt32(length).littleEndian) { Data($0) })
+            }
+            if let failure { throw failure }
+            return url
+        }
+    }
 }
 
 /// Plays speech while it is still being made.

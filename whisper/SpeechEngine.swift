@@ -400,8 +400,9 @@ actor SpeechRunner {
     ///
     /// - Parameters:
     ///   - language: a VoiceModel language, or nil to tell from the text.
-    ///   - onAudio: 24 kHz audio, about a second at a time, as it's made.
-    func speak(_ text: String, language: String?, sample: VoiceSample, isCancelled: @escaping @Sendable () -> Bool,
+    ///   - starts: when to say each line, in seconds; empty to say them one after another.
+    ///   - onAudio: 24 kHz audio as it's made, about a second at a time, or a line with `starts`.
+    func speak(_ text: String, language: String?, starts: [Double] = [], sample: VoiceSample, isCancelled: @escaping @Sendable () -> Bool,
                onAudio: @escaping @Sendable ([Float]) -> Void) throws {
         // Freed buffers are given back rather than kept: speaking peaked at
         // 1.0 GB of the app's own memory this way.
@@ -418,10 +419,21 @@ actor SpeechRunner {
             voice = (sample, speaker.voice(samples: try sample.audio(), transcript: sample.transcript))
         }
         guard let learnt = voice?.learnt else { return }
-        for (index, piece) in VoiceModel.pieces(of: text, language: language).enumerated() {
-            if index > 0 { onAudio([Float](repeating: 0, count: Qwen3TTSModel.sampleRate / 5)) }
-            try speaker.speak(piece.text, voice: learnt, language: piece.language,
-                              beforeFrame: { if isCancelled() { throw CancellationError() } }, onAudio: onAudio)
+        func say(_ text: String, usual: String? = nil, onAudio: ([Float]) -> Void) throws {
+            for (index, piece) in VoiceModel.pieces(of: text, language: language, usual: usual).enumerated() {
+                if index > 0 { onAudio([Float](repeating: 0, count: Qwen3TTSModel.sampleRate / 5)) }
+                try speaker.speak(piece.text, voice: learnt, language: piece.language,
+                                  beforeFrame: { if isCancelled() { throw CancellationError() } }, onAudio: onAudio)
+            }
+        }
+        let lines = SpokenText.lines(text)
+        guard !starts.isEmpty, starts.count == lines.count else { return try say(text, onAudio: onAudio) }
+        let usual = VoiceModel.detect(text)
+        var timeline = SpokenTimeline()
+        for (index, line) in lines.enumerated() {
+            var speech: [Float] = []
+            try say(line, usual: usual) { speech += $0 }
+            timeline.place(speech, at: starts[index], next: index + 1 < starts.count ? starts[index + 1] : nil, onAudio: onAudio)
         }
     }
 

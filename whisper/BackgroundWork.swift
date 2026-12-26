@@ -251,7 +251,7 @@ enum GPUGate {
 /// Not for downloads: those carry on in the background session.
 @MainActor
 enum ScreenAwake {
-    enum Reason { case song, picture, modelImport, live }
+    enum Reason { case song, picture, modelImport, live, speaking }
 
     private static var reasons: Set<Reason> = []
     static func holds(_ reason: Reason) -> Bool { reasons.contains(reason) }

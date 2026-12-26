@@ -17,7 +17,7 @@ On-device speech transcription and music generation for iPhone and iPad. Nothing
 ## Live
 
 - **Listen** — the words appear as you speak, with [Nemotron 3.5 ASR](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b).
-- **Speak in my voice** — record yourself once, reading a sentence on screen, then type anything and hear it in your voice in any of ten languages, with [Qwen3-TTS 0.6B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) (2.0 GB). The sample is recorded in the app, never imported, and stays on the device; shared files are marked as AI-generated. Not offered on the China mainland App Store.
+- **Speak in my voice** — record yourself once, reading a sentence on screen, then type anything, or import an SRT, VTT or TXT file (subtitles can keep their timing), and hear it in your voice in any of ten languages, with [Qwen3-TTS 0.6B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base) (2.0 GB). The sample is recorded in the app, never imported, and stays on the device; shared files are marked as AI-generated. Not offered on the China mainland App Store.
 
 ## Make music (beta)
 
@@ -58,7 +58,7 @@ Swift Package Manager resolves WhisperKit and mlx-swift on first build. mlx-swif
 |---|---|
 | `whisper/ContentView.swift` | Transcribe tab — recording, import, models, transcription |
 | `whisper/SpeechEngine.swift`, `SpeechModels/` | The MLX speech models: Qwen3-ASR, Canary, Nemotron, Qwen3-TTS |
-| `whisper/LiveView.swift`, `SpeakView.swift`, `VoiceStudio.swift` | Live tab — listening, and speaking in the user's voice |
+| `whisper/LiveView.swift`, `SpeakView.swift`, `VoiceStudio.swift`, `SpokenText.swift` | Live tab — listening, and speaking in the user's voice |
 | `whisper/MusicView.swift` | Music tab — prompt, lyrics, progress, result, history |
 | `whisper/MusicEngine.swift` | Downloads music weights and runs a generation |
 | `whisper/ACEPipeline.swift` | ACE-Step pipeline: planner → text and lyric encoders → transformer → VAE |
